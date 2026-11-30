@@ -162,7 +162,7 @@ fn decals_are_placed_in_their_owners_box() {
 
     let out = join.run(&mut scene);
     let rows: Vec<DecalRow> = join.read(&out, "decals");
-    assert_eq!(rows.len(), helio_pass_decal::MAX_DECALS as usize);
+    assert_eq!(rows.len(), helio_pass_decal::DEFAULT_DECALS as usize);
     let row = rows[0];
     assert_eq!(row.color, [0.0, 0.5, 1.0, 0.75]);
     assert_eq!(row.fade_time, 0.0, "authored decals are permanent");
@@ -194,4 +194,73 @@ fn decals_are_placed_in_their_owners_box() {
         0.0,
         "disabled instance"
     );
+}
+
+/// The project's decal limit is how many decals reach the pass's rows: more
+/// than the limit are left out, and a change applies to a scene already being
+/// derived.
+#[test]
+fn the_projects_decal_limit_sizes_the_pass_rows() {
+    use decals_component::DecalComponent;
+    use engine_state::settings::{global_config, NS_PROJECT};
+    use helio_pass_decal::{DecalRow, DEFAULT_DECALS};
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    pulsar_settings::register_all_settings(global_config());
+    let limit_setting = |value: &str| {
+        global_config()
+            .owner_handle(NS_PROJECT, "decals")
+            .expect("the plugin registers its settings")
+            .set("max_decals", value.to_string())
+            .unwrap();
+    };
+    let _restore = RestoreLimit;
+    let mut scene = SceneDb::new();
+    for x in 0..100 {
+        let owner = place(
+            &mut scene,
+            "decal",
+            Transform {
+                position: [f64::from(x), 0.0, 0.0],
+                rotation: [0.0; 3],
+                scale: [1.0; 3],
+            },
+        );
+        pulsar_world_registry::attach_value(&mut scene.world, owner, DecalComponent::default())
+            .unwrap();
+    }
+    engine_backend::scene::ensure_gpu_mirror(&mut scene, Arc::clone(&device), Arc::clone(&queue));
+    let mut join = Join {
+        join: engine_backend::scene::environment_join(&device),
+        device,
+        queue,
+    };
+    // The rows the pass is given, and how many hold a decal.
+    let rows = |join: &mut Join, scene: &mut SceneDb| {
+        let out = join.run(scene);
+        let rows: Vec<DecalRow> = join.read(&out, "decals");
+        let live = rows.iter().filter(|row| row.color[3] > 0.0).count();
+        (rows.len(), live)
+    };
+
+    let default = DEFAULT_DECALS as usize;
+    assert_eq!(rows(&mut join, &mut scene), (default, default));
+    limit_setting("256");
+    assert_eq!(rows(&mut join, &mut scene), (256, 100));
+    limit_setting("64");
+    assert_eq!(rows(&mut join, &mut scene), (64, 64));
+}
+
+/// Puts the limit setting back: the config is the process's.
+struct RestoreLimit;
+
+impl Drop for RestoreLimit {
+    fn drop(&mut self) {
+        use engine_state::settings::{global_config, NS_PROJECT};
+        if let Some(handle) = global_config().owner_handle(NS_PROJECT, "decals") {
+            let _ = handle.set("max_decals", "64".to_string());
+        }
+    }
 }

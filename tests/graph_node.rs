@@ -103,8 +103,10 @@ fn pass_types(asset: &GraphAsset) -> Option<Vec<String>> {
     let graph = helio_graph_asset::compile(asset, &registry(), &mut env)
         .unwrap_or_else(|errors| panic!("the graph builds: {errors:?}"));
     Some(
-        (0..graph.pass_count())
-            .filter_map(|index| graph.pass_declaration(index))
+        graph
+            .build_order_declarations()
+            .into_iter()
+            .map(|(pass, _)| pass)
             .map(|pass| pass.type_name.to_string())
             .collect(),
     )

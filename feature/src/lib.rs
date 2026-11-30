@@ -5,7 +5,7 @@ pub use feature::DecalFeature;
 
 use helio_core::graph::ResourceBuilder;
 use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
-use pulsar_scenedb::gpu::{world_mirror::DEFAULT_AUTO_REGISTER_CAPACITY, BufferKey};
+use pulsar_scenedb::gpu::BufferKey;
 
 pub mod components;
 pub mod gpu_types;
@@ -13,15 +13,17 @@ pub use components::DecalRow;
 pub use components::DECALS;
 pub use gpu_types::*;
 
-/// Fixed capacity for the `"decals"` SceneDB buffer, matching
-/// the light list's initial capacity's reasoning exactly: kept equal to
-/// the packed-layout auto-register capacity so every entity within it is
-/// covered, not just an arbitrary prefix. A row with no live entity behind
-/// it is `Zeroable`-default -- `decal_collect.wgsl`'s `opa <= 0.0` gate
-/// (driven by `color.a == 0`) makes that row a guaranteed no-op even though
-/// its degenerate all-zero `transform` would otherwise mis-classify every
-/// pixel as "inside" the decal box.
-pub const MAX_DECALS: u32 = DEFAULT_AUTO_REGISTER_CAPACITY;
+/// The decals a scene draws unless the project sets its own limit
+/// ([`DECAL_SETTINGS`]): the rows the join packs them into. Further decals
+/// are left out. A row with no decal behind it is `Zeroable`-default, which
+/// the culling skips (`color.a == 0`).
+pub const DEFAULT_DECALS: u32 = 64;
+
+/// The largest limit: the rows `decal_collect.wgsl`'s tile mask holds.
+pub const MAX_DECAL_LIMIT: u32 = 16_384;
+
+pub mod settings;
+pub use settings::{decal_limit, DECAL_SETTINGS};
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -413,13 +415,15 @@ impl RenderPass for DecalPass {
         None
     }
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
-        // SceneDB is the only decal source: `"decals"` is a fixed-capacity
-        // buffer (`MAX_DECALS`), resolved fresh from the mirror by key every
-        // frame. 0 when no `DecalRow` has ever been inserted; there is
-        // no Helio-owned decal buffer to fall back to. The graph runs the pass
-        // only while some row is live (`is_member`).
-        let decals = ctx.scene_buffers.get(BufferKey::of("decals"));
-        self.decal_count = if decals.is_some() { MAX_DECALS } else { 0 };
+        // SceneDB is the only decal source: `"decals"` is the join's packed
+        // rows, resolved from the mirror by key every frame, as many as the
+        // project's limit. 0 when no `DecalRow` has ever been inserted; there
+        // is no Helio-owned decal buffer to fall back to. The graph runs the
+        // pass only while some row is live (`is_member`).
+        self.decal_count = ctx.scene_buffers.get(BufferKey::of("decals")).map_or(0, |decals| {
+            let rows = decals.buffer.size() / std::mem::size_of::<GpuDecal>() as u64;
+            rows.min(u64::from(MAX_DECAL_LIMIT)) as u32
+        });
         ctx.write_buffer(
             &self.globals_buf,
             0,
@@ -609,6 +613,9 @@ fn bind_tex<'a>(binding: u32, view: &'a wgpu::TextureView) -> wgpu::BindGroupEnt
         resource: wgpu::BindingResource::TextureView(view),
     }
 }
+
+#[cfg(test)]
+mod cull_tests;
 
 #[cfg(test)]
 mod tests {

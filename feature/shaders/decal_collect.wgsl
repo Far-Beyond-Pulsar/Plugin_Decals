@@ -87,18 +87,101 @@ fn decal_tangent_to_world(m: mat4x4<f32>, n: vec3<f32>) -> vec3<f32> {
     return normalize(n.x * tx + n.y * ty + n.z * tz);
 }
 
+// ── Tiled culling ──────────────────────────────────────────────────────────────
+// A workgroup is a 16 x 16 tile. It bounds the positions its pixels show, tests
+// every decal against that box once (its invocations sharing the rows), and
+// each pixel then visits only the decals that reach the tile, in row order (the
+// order they blend in). The list is a bit per row, so no tile overflows it.
+
+// Rows the tile mask holds: `crate::MAX_DECAL_LIMIT`.
+const DECAL_MASK_WORDS: u32 = 512u;
+const TILE_PIXELS: u32 = 256u;
+const NOWHERE: f32 = 1e30;
+
+// Per invocation, its pixel's content position (`w` 1) or nothing (`w` 0).
+var<workgroup> tile_positions: array<vec4<f32>, 256>;
+var<workgroup> tile_lo: vec3<f32>;
+var<workgroup> tile_hi: vec3<f32>;
+var<workgroup> tile_mask: array<atomic<u32>, 512>;
+
+/// Whether decal `row`'s box may reach the box `lo`..`hi`: the box's bounds in
+/// decal space against the decal's -1..1 (with a margin for rounding).
+fn decal_reaches(row: u32, lo: vec3<f32>, hi: vec3<f32>) -> bool {
+    // Empty and fully transparent rows draw nothing (an empty row's zero
+    // transform would otherwise contain every point).
+    if decals[row].color.a <= 0.0 { return false; }
+    let m = decals[row].transform;
+    let half = (hi - lo) * 0.5;
+    let center = (m * vec4<f32>(lo + half, 1.0)).xyz;
+    let reach = abs(m[0].xyz) * half.x + abs(m[1].xyz) * half.y + abs(m[2].xyz) * half.z;
+    return all(abs(center) - reach <= vec3<f32>(1.001));
+}
+
 @compute @workgroup_size(16, 16, 1)
-fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
+fn cs_main(
+    @builtin(global_invocation_id) id: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32,
+) {
     let pxl = vec2<i32>(id.xy);
     let sz = textureDimensions(gbuf_albedo);
-    if id.x >= u32(sz.x) || id.y >= u32(sz.y) { return; }
+    // No early return before the last barrier: every invocation takes part.
+    var drawn = id.x < u32(sz.x) && id.y < u32(sz.y);
+    var depth = 0.0;
+    if drawn {
+        depth = textureLoad(scene_depth, pxl, 0).x;
+        drawn = !helio_is_sky(depth);
+    }
 
-    let depth = textureLoad(scene_depth, pxl, 0).x;
-    if helio_is_sky(depth) { return; }
+    // Decals land in the world a pixel shows: a pixel drawn through a remap
+    // (what a portal chain shows) is taken back to its content's world, its
+    // position and normal both, so the decals there paint it and the decals
+    // here do not. The G-buffer keeps its normal in the drawn space.
+    var to_content = mat4x4<f32>(
+        vec4<f32>(1.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 1.0, 0.0, 0.0),
+        vec4<f32>(0.0, 0.0, 1.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0));
+    var content_pos = vec3<f32>(0.0);
+    if drawn {
+        let uv_scr = vec2<f32>((f32(pxl.x)+0.5)/f32(sz.x), (f32(pxl.y)+0.5)/f32(sz.y));
+        let ndc = vec4<f32>(uv_scr.x*2.0-1.0, 1.0-uv_scr.y*2.0, depth, 1.0);
+        let world = cameras[0].view_proj_inv * ndc;
+        let world_pos = world.xyz / world.w;
+        let remap = gbuffer_remap_of(textureLoad(gbuf_surface, pxl, 0).rg);
+        if remap >= 0 {
+            to_content = view_remaps[remap];
+        }
+        content_pos = (to_content * vec4<f32>(world_pos, 1.0)).xyz;
+    }
+    tile_positions[lane] = vec4<f32>(content_pos, select(0.0, 1.0, drawn));
+    workgroupBarrier();
 
-    let uv_scr = vec2<f32>((f32(pxl.x)+0.5)/f32(sz.x), (f32(pxl.y)+0.5)/f32(sz.y));
-    let ndc = vec4<f32>(uv_scr.x*2.0-1.0, 1.0-uv_scr.y*2.0, depth, 1.0);
-    let world_pos = (cameras[0].view_proj_inv * ndc).xyz / (cameras[0].view_proj_inv * ndc).w;
+    if lane == 0u {
+        var lo = vec3<f32>(NOWHERE);
+        var hi = vec3<f32>(-NOWHERE);
+        for (var i = 0u; i < TILE_PIXELS; i = i + 1u) {
+            let p = tile_positions[i];
+            if p.w > 0.0 {
+                lo = min(lo, p.xyz);
+                hi = max(hi, p.xyz);
+            }
+        }
+        tile_lo = lo;
+        tile_hi = hi;
+    }
+    workgroupBarrier();
+
+    let count = min(globals.decal_count, DECAL_MASK_WORDS * 32u);
+    let lo = tile_lo;
+    let hi = tile_hi;
+    if lo.x <= hi.x {
+        for (var row = lane; row < count; row = row + TILE_PIXELS) {
+            if decal_reaches(row, lo, hi) {
+                atomicOr(&tile_mask[row / 32u], 1u << (row % 32u));
+            }
+        }
+    }
+    workgroupBarrier();
+
+    if !drawn { return; }
 
     let ea = textureLoad(gbuf_albedo, pxl, 0);
     let en = textureLoad(gbuf_normal, pxl, 0);
@@ -106,82 +189,76 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
     let ee = textureLoad(gbuf_emissive, pxl, 0);
 
     var ra = ea; var rn = en; var ro = eo; var re = ee;
-    // Decals land in the world a pixel shows: a pixel drawn through a remap
-    // (what a portal chain shows) is taken back to its content's world, its
-    // position and normal both, so the decals there paint it and the decals
-    // here do not. The G-buffer keeps its normal in the drawn space.
-    let remap = gbuffer_remap_of(textureLoad(gbuf_surface, pxl, 0).rg);
-    var to_content = mat4x4<f32>(
-        vec4<f32>(1.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 1.0, 0.0, 0.0),
-        vec4<f32>(0.0, 0.0, 1.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0));
-    if remap >= 0 {
-        to_content = view_remaps[remap];
-    }
     let content_rotation = mat3x3<f32>(to_content[0].xyz, to_content[1].xyz, to_content[2].xyz);
-    let content_pos = (to_content * vec4<f32>(world_pos, 1.0)).xyz;
     let content_normal = normalize(content_rotation * en.xyz);
-    for (var i = 0u; i < globals.decal_count; i = i + 1u) {
-        let d = decals[i];
-        let da = fade_opacity(d.age, d.fade_start_delay, d.fade_time);
-        if da <= 0.0 { continue; }
+    let words = (count + 31u) / 32u;
+    for (var word = 0u; word < words; word = word + 1u) {
+        var bits = atomicLoad(&tile_mask[word]);
+        while bits != 0u {
+            let row = word * 32u + firstTrailingBit(bits);
+            bits = bits & (bits - 1u);
+            let d = decals[row];
+            let da = fade_opacity(d.age, d.fade_start_delay, d.fade_time);
+            if da <= 0.0 { continue; }
 
-        let dl = d.transform * vec4<f32>(content_pos, 1.0);
-        if abs(dl.x) > 1.0 || abs(dl.y) > 1.0 || dl.z < -1.0 || dl.z > 1.0 { continue; }
+            let dl = d.transform * vec4<f32>(content_pos, 1.0);
+            if abs(dl.x) > 1.0 || abs(dl.y) > 1.0 || dl.z < -1.0 || dl.z > 1.0 { continue; }
 
-        let duv = vec2<f32>(dl.x*0.5+0.5, 0.5-dl.y*0.5);
-        let duvc = clamp(duv, vec2<f32>(0.0), vec2<f32>(1.0));
+            let duv = vec2<f32>(dl.x*0.5+0.5, 0.5-dl.y*0.5);
+            let duvc = clamp(duv, vec2<f32>(0.0), vec2<f32>(1.0));
 
-        let tint = d.color;
+            let tint = d.color;
 
-        var decal_albedo = vec4<f32>(1.0);
-        if d.albedo_texture_index != NO_TEXTURE {
-            decal_albedo = sample_decal_texture(d.albedo_texture_index, duvc);
-        }
+            var decal_albedo = vec4<f32>(1.0);
+            if d.albedo_texture_index != NO_TEXTURE {
+                decal_albedo = sample_decal_texture(d.albedo_texture_index, duvc);
+            }
 
-        // The texture's alpha is the decal's shape mask, so it gates every
-        // channel below (including emissive) rather than just albedo.
-        let opa = tint.a * da * decal_albedo.a;
-        if opa <= 0.0 { continue; }
+            // The texture's alpha is the decal's shape mask, so it gates every
+            // channel below (including emissive) rather than just albedo.
+            let opa = tint.a * da * decal_albedo.a;
+            if opa <= 0.0 { continue; }
 
-        let wn = content_normal;
-        let dc = vec4<f32>(decal_albedo.rgb * tint.rgb, opa);
+            let wn = content_normal;
+            let dc = vec4<f32>(decal_albedo.rgb * tint.rgb, opa);
 
-        // Only a decal that carries a normal map may perturb the shading normal.
-        // Without one there is nothing to say about the surface's orientation, so
-        // the G-buffer normal is left exactly as the geometry pass wrote it.
-        let has_normal_map = d.normal_texture_index != NO_TEXTURE;
-        var fnrm = wn;
-        if has_normal_map {
-            let tn = sample_decal_texture(d.normal_texture_index, duvc).xyz * 2.0 - 1.0;
-            // normal_adapt re-anchors the perturbation to the surface the decal
-            // landed on, rather than the decal's own projection frame.
-            fnrm = select(
-                decal_tangent_to_world(d.transform, tn),
-                blend_nrm(wn, decal_tangent_to_world(d.transform, tn), 0.5),
-                d.normal_adapt == 1u,
-            );
-        }
-
-        if d.decal_type == DT_AN || d.decal_type == DT_AL {
-            if d.blend_mode == BT || d.blend_mode == BA { ra = blend_over(ra, dc); }
-            else if d.blend_mode == BADD { ra = blend_add(ra, dc); }
-            else if d.blend_mode == BMUL { ra = blend_mul(ra, dc); }
+            // Only a decal that carries a normal map may perturb the shading normal.
+            // Without one there is nothing to say about the surface's orientation, so
+            // the G-buffer normal is left exactly as the geometry pass wrote it.
+            let has_normal_map = d.normal_texture_index != NO_TEXTURE;
+            var fnrm = wn;
             if has_normal_map {
+                let tn = sample_decal_texture(d.normal_texture_index, duvc).xyz * 2.0 - 1.0;
+                // normal_adapt re-anchors the perturbation to the surface the decal
+                // landed on, rather than the decal's own projection frame.
+                fnrm = select(
+                    decal_tangent_to_world(d.transform, tn),
+                    blend_nrm(wn, decal_tangent_to_world(d.transform, tn), 0.5),
+                    d.normal_adapt == 1u,
+                );
+            }
+
+            if d.decal_type == DT_AN || d.decal_type == DT_AL {
+                if d.blend_mode == BT || d.blend_mode == BA { ra = blend_over(ra, dc); }
+                else if d.blend_mode == BADD { ra = blend_add(ra, dc); }
+                else if d.blend_mode == BMUL { ra = blend_mul(ra, dc); }
+                if has_normal_map {
+                    rn = vec4<f32>(transpose(content_rotation) * blend_nrm(wn, fnrm, opa), en.a);
+                }
+            }
+            if d.decal_type == DT_NO && has_normal_map {
                 rn = vec4<f32>(transpose(content_rotation) * blend_nrm(wn, fnrm, opa), en.a);
             }
-        }
-        if d.decal_type == DT_NO && has_normal_map {
-            rn = vec4<f32>(transpose(content_rotation) * blend_nrm(wn, fnrm, opa), en.a);
-        }
-        if d.decal_type == DT_EM || d.decal_type == DT_AL {
-            // Weighted by the decal's own opacity: the surface's emissive
-            // alpha says nothing about the decal (it gated non-emissive
-            // surfaces out entirely).
-            let de = vec4<f32>(tint.rgb, opa);
-            re = select(blend_over(re, de), blend_add(re, de), d.blend_mode == BADD);
-        }
-        if d.decal_type == DT_AL && (d.blend_mode == BT || d.blend_mode == BA) {
-            ro = vec4<f32>(mix(ro.r, 1.0, opa), mix(ro.g, 0.5, opa), mix(ro.b, 0.0, opa), ro.a);
+            if d.decal_type == DT_EM || d.decal_type == DT_AL {
+                // Weighted by the decal's own opacity: the surface's emissive
+                // alpha says nothing about the decal (it gated non-emissive
+                // surfaces out entirely).
+                let de = vec4<f32>(tint.rgb, opa);
+                re = select(blend_over(re, de), blend_add(re, de), d.blend_mode == BADD);
+            }
+            if d.decal_type == DT_AL && (d.blend_mode == BT || d.blend_mode == BA) {
+                ro = vec4<f32>(mix(ro.r, 1.0, opa), mix(ro.g, 0.5, opa), mix(ro.b, 0.0, opa), ro.a);
+            }
         }
     }
 

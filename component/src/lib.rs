@@ -10,7 +10,7 @@
 //!   (`helio_pass_decal::scene_rows`).
 //! - What the engine runs for them: the plugin's Helio feature
 //!   ([`render_features`]: `helio_pass_decal::DecalFeature`, a G-buffer
-//!   drawer), its scene rows ([`register_columns`], [`derivation`]) and how
+//!   drawer), its scene rows ([`register_columns`], [`decal_rows`]) and how
 //!   a decal takes in a loaded image ([`register_texture_binding`]).
 //!
 //! This crate registers nothing itself but its types' SceneDB attachments
@@ -120,16 +120,19 @@ pub fn register_columns(store: &mut SceneGpuStore, device: &std::sync::Arc<wgpu:
 
 /// The decals' scene rows: the plugin's join from source rows to the decal
 /// pass's rows, placed in their owners' boxes.
-pub fn derivation(
+pub fn decal_rows(
     device: &wgpu::Device,
     keys: helio_scene_join::RowJoinKeys,
-) -> Box<dyn helio_scene_join::SceneDerivation> {
-    Box::new(helio_pass_decal::scene_rows::scene_rows(
+) -> helio_scene_join::RowJoin {
+    helio_pass_decal::scene_rows::scene_rows(
         device,
         keys,
         helio_scene_join::BufferKey::of(DECAL_SOURCES_BUFFER),
-    ))
+    )
 }
+
+/// The decal limit setting, for the plugin root to register and apply.
+pub use helio_pass_decal::{decal_limit, DECAL_SETTINGS};
 
 /// The decals' feature: the decal drawer after the G-buffer's.
 pub fn render_features() -> helio_feature_api::FeatureSet {

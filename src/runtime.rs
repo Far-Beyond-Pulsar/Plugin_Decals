@@ -40,7 +40,14 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         name: "decals.rows",
         register_columns: decals_component::register_columns,
-        derivation: Some(decals_component::derivation),
+        derivation: Some(crate::limit::derivation),
+    });
+
+    // The project's `decals` settings group: the limit the rows above are
+    // packed to.
+    p.add(pulsar_settings::project::rendering::SettingsGroupRegistration {
+        origin: p.origin(),
+        group: &decals_component::DECAL_SETTINGS,
     });
 
     // ── Assets ──────────────────────────────────────────────────────────────

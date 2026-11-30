@@ -1,0 +1,336 @@
+//! Tiled culling on a GPU: the production collect kernel over a synthetic
+//! G-buffer, every pixel against a CPU loop over every decal. Skips without
+//! an adapter.
+
+use glam::{Mat4, Quat, Vec3};
+use wgpu::util::DeviceExt;
+
+use super::{bind_buf, bind_tex, build_texture_bind_group, DecalPass};
+use crate::{DecalGlobals, GpuDecal, MAX_DECAL_LIMIT};
+
+// Three tiles by two, the last of each partial.
+const WIDTH: u32 = 44;
+const HEIGHT: u32 = 24;
+const BASE: [f32; 3] = [0.2, 0.2, 0.2];
+
+/// The depth at a column: a near and a far surface (so some tiles span both),
+/// and a strip of sky.
+fn depth(x: u32) -> f32 {
+    match x {
+        0..=19 => 0.5,
+        20..=22 => 0.0,
+        _ => 0.9,
+    }
+}
+
+/// The position pixel (`x`, `y`) shows: with an identity inverse
+/// view-projection, its NDC and depth.
+fn position(x: u32, y: u32) -> Vec3 {
+    Vec3::new(
+        (x as f32 + 0.5) / WIDTH as f32 * 2.0 - 1.0,
+        1.0 - (y as f32 + 0.5) / HEIGHT as f32 * 2.0,
+        depth(x),
+    )
+}
+
+fn decal(center: Vec3, half: Vec3, turn: f32, color: [f32; 4]) -> GpuDecal {
+    let to_world = Mat4::from_scale_rotation_translation(half, Quat::from_rotation_z(turn), center);
+    GpuDecal {
+        transform: to_world.inverse().to_cols_array(),
+        color,
+        albedo_texture_index: u32::MAX,
+        normal_texture_index: u32::MAX,
+        roughness_texture_index: u32::MAX,
+        metalness_texture_index: u32::MAX,
+        ..bytemuck::Zeroable::zeroed()
+    }
+}
+
+/// `rows` rows: small turned boxes scattered over both surfaces with empty and
+/// transparent rows between them, translucent so their order shows, and one
+/// in the very last row.
+fn scatter(rows: u32) -> Vec<GpuDecal> {
+    let mut state = 0x2545_f491_u32;
+    let mut random = move || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        (state >> 8) as f32 / (1 << 24) as f32
+    };
+    let mut decals: Vec<GpuDecal> = (0..rows)
+        .map(|row| {
+            let center = Vec3::new(
+                random() * 2.0 - 1.0,
+                random() * 2.0 - 1.0,
+                if random() < 0.5 { 0.5 } else { 0.9 },
+            );
+            let half = Vec3::new(0.03 + random() * 0.2, 0.03 + random() * 0.2, 0.05);
+            let color = [random(), random(), random(), 0.35];
+            let turn = random() * std::f32::consts::TAU;
+            match row % 7 {
+                0 => bytemuck::Zeroable::zeroed(),
+                1 => decal(center, half, turn, [color[0], color[1], color[2], 0.0]),
+                _ => decal(center, half, turn, color),
+            }
+        })
+        .collect();
+    *decals.last_mut().unwrap() = decal(
+        position(30, 10),
+        Vec3::new(0.15, 0.2, 0.05),
+        0.4,
+        [1.0, 0.0, 0.0, 0.8],
+    );
+    decals
+}
+
+/// The albedo every decal in row order leaves at a pixel, and how close the
+/// pixel came to a decal's edge (rounding decides there).
+fn expected(decals: &[GpuDecal], x: u32, y: u32) -> ([f32; 3], f32) {
+    let mut albedo = BASE;
+    let mut margin = f32::MAX;
+    for d in decals.iter().filter(|d| d.color[3] > 0.0) {
+        let local = Mat4::from_cols_array(&d.transform).transform_point3(position(x, y));
+        let outside = local.abs().max_element() - 1.0;
+        margin = margin.min(outside.abs());
+        if outside <= 0.0 {
+            for (channel, tint) in albedo.iter_mut().zip(d.color) {
+                *channel += (tint - *channel) * d.color[3];
+            }
+        }
+    }
+    (albedo, margin)
+}
+
+fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    let instance = wgpu::Instance::new(helio_core::wgpu_instance_descriptor());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: adapter.features() & helio_mats::BINDLESS_MATERIAL_FEATURES,
+        required_limits: adapter.limits(),
+        ..Default::default()
+    }))
+    .ok()
+}
+
+/// The albedo the collect kernel writes with `decals` in the rows.
+fn collect(device: &wgpu::Device, queue: &wgpu::Queue, decals: &[GpuDecal]) -> Vec<[u8; 4]> {
+    let camera = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 2 * std::mem::size_of::<helio_core::GpuCameraUniforms>() as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut view: helio_core::GpuCameraUniforms = bytemuck::Zeroable::zeroed();
+    view.inv_view_proj = Mat4::IDENTITY.to_cols_array();
+    queue.write_buffer(&camera, 0, bytemuck::bytes_of(&view));
+
+    let pass = DecalPass::new(device, queue, &camera, WIDTH, HEIGHT);
+    queue.write_buffer(
+        &pass.globals_buf,
+        0,
+        bytemuck::bytes_of(&DecalGlobals {
+            decal_count: decals.len() as u32,
+            _pad0: 0,
+            _pad1: 0,
+            _pad2: 0,
+        }),
+    );
+    let rows = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: None,
+        contents: bytemuck::cast_slice(decals),
+        usage: wgpu::BufferUsages::STORAGE,
+    });
+
+    let texture = |format, usage, bytes: Option<&[u8]>| {
+        let descriptor = wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: WIDTH,
+                height: HEIGHT,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+        };
+        match bytes {
+            Some(bytes) => device.create_texture_with_data(
+                queue,
+                &descriptor,
+                wgpu::util::TextureDataOrder::LayerMajor,
+                bytes,
+            ),
+            None => device.create_texture(&descriptor),
+        }
+    };
+    let pixels = (WIDTH * HEIGHT) as usize;
+    let sampled = wgpu::TextureUsages::TEXTURE_BINDING;
+    let depths: Vec<f32> = (0..HEIGHT).flat_map(|_| (0..WIDTH).map(depth)).collect();
+    let depths = texture(
+        wgpu::TextureFormat::R32Float,
+        sampled,
+        Some(bytemuck::cast_slice(&depths)),
+    );
+    let base: Vec<u8> = [51, 51, 51, 255].repeat(pixels);
+    let albedo = texture(wgpu::TextureFormat::Rgba8Unorm, sampled, Some(&base));
+    let normal = texture(
+        wgpu::TextureFormat::Rgba16Float,
+        sampled,
+        Some(&vec![0; pixels * 8]),
+    );
+    let orm = texture(
+        wgpu::TextureFormat::Rgba8Unorm,
+        sampled,
+        Some(&vec![0; pixels * 4]),
+    );
+    let emissive = texture(
+        wgpu::TextureFormat::Rgba16Float,
+        sampled,
+        Some(&vec![0; pixels * 8]),
+    );
+    let surface = texture(
+        wgpu::TextureFormat::Rg16Float,
+        sampled,
+        Some(&vec![0; pixels * 4]),
+    );
+    let storage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC;
+    let outputs = [
+        wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureFormat::Rgba16Float,
+        wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureFormat::Rgba16Float,
+    ]
+    .map(|format| texture(format, storage, None));
+    let inputs = [depths, albedo, normal, orm, emissive, surface]
+        .map(|t| t.create_view(&Default::default()));
+    let output_views = [0, 1, 2, 3].map(|i| outputs[i].create_view(&Default::default()));
+
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pass.bgl_collect,
+        entries: &[
+            bind_buf(0, &camera),
+            bind_buf(1, &pass.globals_buf),
+            bind_buf(2, &rows),
+            bind_tex(3, &inputs[0]),
+            bind_tex(4, &inputs[1]),
+            bind_tex(5, &inputs[2]),
+            bind_tex(6, &inputs[3]),
+            bind_tex(7, &inputs[4]),
+            bind_tex(8, &output_views[0]),
+            bind_tex(9, &output_views[1]),
+            bind_tex(10, &output_views[2]),
+            bind_tex(11, &output_views[3]),
+            bind_tex(12, &inputs[5]),
+            bind_buf(13, &pass.no_remaps),
+        ],
+    });
+    let sampler = device.create_sampler(&Default::default());
+    let table = vec![&inputs[1]; pass.material_binding.max_textures];
+    let textures = build_texture_bind_group(
+        device,
+        &pass.bgl_textures,
+        &helio_mats::MaterialTextureBindings {
+            material_textures: &rows,
+            texture_views: &table,
+            sampler: &sampler,
+            version: 0,
+        },
+        pass.material_binding,
+    );
+
+    let stride = (WIDTH * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(stride * HEIGHT),
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut compute = encoder.begin_compute_pass(&Default::default());
+        compute.set_pipeline(&pass.collect_pipeline);
+        compute.set_bind_group(0, &bind_group, &[]);
+        compute.set_bind_group(1, &textures, &[]);
+        compute.dispatch_workgroups(WIDTH.div_ceil(16), HEIGHT.div_ceil(16), 1);
+    }
+    encoder.copy_texture_to_buffer(
+        outputs[0].as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(stride),
+                rows_per_image: None,
+            },
+        },
+        outputs[0].size(),
+    );
+    queue.submit([encoder.finish()]);
+    readback
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("the device finishes");
+    let data = readback.slice(..).get_mapped_range().unwrap();
+    (0..HEIGHT)
+        .flat_map(|y| {
+            let row = &data[(y * stride) as usize..][..(WIDTH * 4) as usize];
+            row.chunks_exact(4)
+                .map(|p| [p[0], p[1], p[2], p[3]])
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Culling leaves out nothing a loop over every decal draws, and keeps their
+/// order, at the default limit, past one lane's share of rows, and at the
+/// largest limit.
+#[test]
+fn every_pixel_matches_a_loop_over_every_decal() {
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    for rows in [64, 1024, MAX_DECAL_LIMIT] {
+        // Fewer visible decals at the largest limit, or every pixel saturates.
+        let mut decals = scatter(rows);
+        for (row, d) in decals.iter_mut().enumerate() {
+            if rows > 1024 && row % 29 != 0 && row + 1 != rows as usize {
+                *d = bytemuck::Zeroable::zeroed();
+            }
+        }
+        let written = collect(&device, &queue, &decals);
+        let (mut painted, mut compared) = (0, 0);
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                if depth(x) == 0.0 {
+                    continue;
+                }
+                let (albedo, margin) = expected(&decals, x, y);
+                if margin < 1e-4 {
+                    continue;
+                }
+                let got = written[(y * WIDTH + x) as usize];
+                for channel in 0..3 {
+                    let want = albedo[channel] * 255.0;
+                    assert!(
+                        (f32::from(got[channel]) - want).abs() <= 2.0,
+                        "{rows} rows, pixel ({x}, {y}): wrote {got:?}, expected {albedo:?}"
+                    );
+                }
+                painted += usize::from(albedo != BASE);
+                compared += 1;
+            }
+        }
+        // The comparison means something: most pixels compared, many painted.
+        assert!(compared > 900, "{rows}: {compared} compared");
+        assert!(painted > 100, "{rows}: {painted} painted");
+        let (spot, _) = expected(&decals, 30, 10);
+        assert!(spot[0] > 0.7, "the last row's decal shows: {spot:?}");
+    }
+}

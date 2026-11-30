@@ -1,5 +1,5 @@
-//! Decals' scene rows: the decal components' rows, packed into
-//! [`crate::MAX_DECALS`] rows, each with a non-zero box whose transform maps
+//! Decals' scene rows: the decal components' rows, packed into the leading
+//! rows ([`crate::DEFAULT_DECALS`] of them until the host sets its limit), each with a non-zero box whose transform maps
 //! world space into the owner-placed box (a row join, see
 //! `helio_scene_join::RowJoin`).
 use helio_scene_join::{placement::*, BufferKey, Placement, RowJoin, RowJoinKeys, RowTable};
@@ -30,6 +30,6 @@ pub fn scene_rows(device: &wgpu::Device, keys: RowJoinKeys, decals: BufferKey) -
             GATE_HIDDEN,
         )
         .placed_by(DECAL_PLACEMENT)
-        .packed(crate::MAX_DECALS)],
+        .packed(crate::DEFAULT_DECALS)],
     )
 }

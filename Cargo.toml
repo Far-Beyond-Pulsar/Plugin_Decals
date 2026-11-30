@@ -23,6 +23,10 @@ plugin_editor_api = { workspace = true, optional = true }
 pulsar_plugins = { workspace = true }
 # The plugin's crates.
 decals_component = { workspace = true }
+# The decal limit setting, applied to the scene join's packed rows.
+engine_state = { workspace = true }
+helio-scene-join = { workspace = true }
+wgpu = { workspace = true }
 # The engine seams the plugin registers into.
 engine_backend = { path = "../../../crates/core/engine_backend", default-features = false, features = ["render"] }
 helio_component = { workspace = true }
@@ -32,13 +36,10 @@ pulsar_world_registry = { workspace = true }
 [dev-dependencies]
 # The moved tests: a decal decoded from a level binds its image; the join
 # places decals in their owners' boxes (GPU).
-engine_state = { workspace = true }
 helio = { workspace = true }
 helio-core = { workspace = true }
 helio-pass-decal = { workspace = true }
-helio-scene-join = { workspace = true }
 pulsar_scenedb = { workspace = true }
-wgpu = { workspace = true }
 bytemuck = { workspace = true }
 glam = { workspace = true }
 image = { workspace = true }
