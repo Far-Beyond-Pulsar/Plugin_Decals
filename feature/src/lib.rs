@@ -74,7 +74,7 @@ impl DecalPass {
         _w: u32,
         _h: u32,
     ) -> Self {
-        let material_binding = helio_mats::MaterialBindingConfig::for_device(device);
+        let material_binding = collect_table_binding(device.features(), device.limits());
         let collect_src = decal_collect_source(material_binding);
         let collect_mod = helio_core::shader::module(device, "Decal Collect", &collect_src);
         let apply_mod = helio_core::shader::module(
@@ -291,6 +291,31 @@ fn make_temp(
     });
     let v = t.create_view(&Default::default());
     (t, v)
+}
+
+/// The sampled textures the collect pass reads besides the table: the frame's
+/// depth and the G-buffer's five targets (`decal_collect.wgsl`, group 0).
+const COLLECT_SAMPLED_INPUTS: usize = 6;
+
+/// The collect pass's view of the scene's texture table. Where the table is one
+/// binding a texture (no binding arrays: GL, baseline WebGPU) its size is what
+/// Helio leaves a reader of five sampled inputs
+/// (`helio_core::TEXTURE_TABLE_RESERVE`); the collect pass reads six, so on a
+/// device whose stage binds 16 sampled textures it takes the table's first
+/// `limit - 6` slots (the later ones read as the fallback) instead of failing to
+/// make its pipeline layout.
+fn collect_table_binding(
+    features: wgpu::Features,
+    limits: wgpu::Limits,
+) -> helio_mats::MaterialBindingConfig {
+    let mut binding = helio_mats::MaterialBindingConfig::from_capabilities(features, limits.clone());
+    if !binding.uses_binding_arrays() {
+        let room = (limits.max_sampled_textures_per_shader_stage as usize)
+            .saturating_sub(COLLECT_SAMPLED_INPUTS)
+            .max(1);
+        binding.max_textures = binding.max_textures.min(room);
+    }
+    binding
 }
 
 /// Decal collect shader source, resized to this platform's bindless table.
@@ -591,12 +616,14 @@ fn build_texture_bind_group(
     material_binding: helio_mats::MaterialBindingConfig,
 ) -> wgpu::BindGroup {
     let mut entries: Vec<wgpu::BindGroupEntry> = Vec::new();
-    material_binding.append_bind_group_entries(
-        &mut entries,
-        0,
-        textures.texture_views,
-        textures.sampler,
-    );
+    // The table's first slots where the collect pass takes fewer than it holds
+    // (`collect_table_binding`).
+    let views = if material_binding.uses_binding_arrays() {
+        textures.texture_views
+    } else {
+        &textures.texture_views[..material_binding.max_textures.min(textures.texture_views.len())]
+    };
+    material_binding.append_bind_group_entries(&mut entries, 0, views, textures.sampler);
     material_binding.append_demand_bind_group_entry(&mut entries, 0, textures.demand);
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Decal Textures BG"),
@@ -625,8 +652,48 @@ mod cull_tests;
 mod tests {
     use std::sync::Arc;
 
-    use super::DecalPass;
+    use super::{collect_table_binding, DecalPass, COLLECT_SAMPLED_INPUTS};
     use naga::back::glsl;
+
+    /// Where the table takes a binding a texture the collect pass fits its six
+    /// sampled inputs in the stage's limit (GL and baseline WebGPU bind 16: the
+    /// table is Helio's, five inputs reserved, and the collect pass reads six);
+    /// with binding arrays the table is one binding and keeps its size.
+    #[test]
+    fn the_collect_pass_leaves_room_for_its_sampled_inputs() {
+        for limit in [16u32, 17, 24, 32, 64] {
+            let limits = wgpu::Limits {
+                max_sampled_textures_per_shader_stage: limit,
+                max_bindings_per_bind_group: 1000,
+                ..wgpu::Limits::downlevel_webgl2_defaults()
+            };
+            let table = collect_table_binding(wgpu::Features::empty(), limits.clone());
+            assert!(!table.uses_binding_arrays());
+            assert!(
+                table.max_textures >= 1
+                    && table.max_textures + COLLECT_SAMPLED_INPUTS <= limit as usize,
+                "{} table slots and {COLLECT_SAMPLED_INPUTS} inputs in a stage of {limit}",
+                table.max_textures
+            );
+            // Helio's own size, where it already leaves the room.
+            let helio = helio_mats::MaterialBindingConfig::from_capabilities(
+                wgpu::Features::empty(),
+                limits,
+            );
+            assert!(table.max_textures <= helio.max_textures);
+        }
+        let limits = wgpu::Limits {
+            max_binding_array_elements_per_shader_stage: 256,
+            ..wgpu::Limits::default()
+        };
+        let features = helio_mats::BINDLESS_MATERIAL_FEATURES;
+        let arrays = collect_table_binding(features, limits.clone());
+        assert_eq!(
+            arrays,
+            helio_mats::MaterialBindingConfig::from_capabilities(features, limits),
+            "a binding array is one binding whatever its size"
+        );
+    }
 
     /// The wasm fixup rewrites the shader by matching exact source strings, so a
     /// harmless-looking edit to the binding-array declarations or the sampling
