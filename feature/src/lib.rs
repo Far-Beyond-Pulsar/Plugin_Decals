@@ -320,10 +320,10 @@ fn collect_table_binding(
 
 /// Decal collect shader source, resized to this platform's bindless table.
 ///
-/// The WGSL is written against the 256-entry native table; on wasm the arrays are
-/// rewritten to individual bindings (baseline WebGPU has no `binding_array`), and
-/// elsewhere the declared length is resized to match the selected material tier — the BGL and
-/// the shader must agree exactly or `create_bind_group` fails validation.
+/// The table is declared by the shader's directive for `material_binding`'s tier (a binding
+/// array of the tier's length, or individual bindings where baseline WebGPU has no
+/// `binding_array`): the BGL and the shader must agree exactly or `create_bind_group` fails
+/// validation, and both come from the one config.
 fn decal_collect_source(material_binding: helio_mats::MaterialBindingConfig) -> String {
     // Rewritten below, so fetched as text (hot reload applies the rewrite to
     // the edited file) rather than handed to `module` as an `include_wgsl!`.
@@ -331,20 +331,9 @@ fn decal_collect_source(material_binding: helio_mats::MaterialBindingConfig) -> 
         "Decal Collect",
         helio_core::include_wgsl!("../shaders/decal_collect.wgsl"),
     );
-    // The demand snippet goes in before the lowering, which rewrites its reads.
-    let text = helio_mats::inline_texture_demand(&text);
-    let src: &str = &text;
-    if material_binding.uses_binding_arrays() {
-        src.replace(
-            "binding_array<texture_2d<f32>, 256>",
-            &format!(
-                "binding_array<texture_2d<f32>, {}>",
-                material_binding.max_textures
-            ),
-        )
-    } else {
-        helio_mats::apply_webgpu_decal_bindings(src, material_binding.max_textures)
-    }
+    // The demand snippet goes in here (the program records), then the table is
+    // declared and lowered for the device.
+    material_binding.lower_scene_texture_table(&helio_mats::inline_texture_demand(&text))
 }
 
 /// BGL for group 1: the scene's bindless texture table, shared with the GBuffer pass.
@@ -703,10 +692,11 @@ mod tests {
     fn webgpu_fixup_rewrites_every_binding_array_in_the_real_shader() {
         let inlined = helio_mats::inline_texture_demand(include_str!("../shaders/decal_collect.wgsl"));
         let src = helio_core::shader::resolve(&inlined);
-        let fixed = helio_mats::apply_webgpu_decal_bindings(
-            &src,
-            helio_mats::MAX_MATERIAL_TEXTURES.min(16),
-        );
+        let fixed = helio_mats::MaterialBindingConfig {
+            mode: helio_mats::MaterialBindingMode::Expanded,
+            max_textures: helio_mats::MAX_MATERIAL_TEXTURES.min(16),
+        }
+        .lower_scene_texture_table(&src);
 
         assert!(
             !fixed.contains("binding_array"),
@@ -726,7 +716,11 @@ mod tests {
     fn collect_shader_translates_portable_depth_to_gles() {
         let inlined = helio_mats::inline_texture_demand(include_str!("../shaders/decal_collect.wgsl"));
         let src = helio_core::shader::resolve(&inlined);
-        let src = helio_mats::apply_webgpu_decal_bindings(&src, 1);
+        let src = helio_mats::MaterialBindingConfig {
+            mode: helio_mats::MaterialBindingMode::Expanded,
+            max_textures: 1,
+        }
+        .lower_scene_texture_table(&src);
         let module = naga::front::wgsl::parse_str(&src)
             .expect("Decal Collect WGSL must parse after baseline binding expansion");
         let info = naga::valid::Validator::new(

@@ -1,6 +1,7 @@
 enable wgpu_binding_array;
 //!use helio_prelude
 //!use texture_demand
+//!use scene_texture_table
 
 struct GpuDecal {
     transform: mat4x4<f32>, color: vec4<f32>,
@@ -42,16 +43,14 @@ struct DecalGlobals { decal_count: u32, _pad0: u32, _pad1: u32, _pad2: u32 }
 @group(0) @binding(13) var<uniform> view_remaps: array<mat4x4<f32>, 1024>;
 // Scene-wide bindless texture table, shared with the GBuffer pass. Indexed by
 // GpuDecal::albedo_texture_index, which is a texture slot (TextureId::slot()).
-@group(1) @binding(0) var scene_sampler:  sampler;
-@group(1) @binding(1) var scene_textures: binding_array<texture_2d<f32>, 256>;
+//!declare scene_texture_table(1, 0)
 // The mip each table slot is read at this frame (`texture_demand.wgsl`).
-@group(1) @binding(2) var<storage, read_write> texture_demand: array<atomic<u32>>;
+//!declare texture_demand(1, 0)
 
 // Compute shaders cannot use textureSample (no implicit derivatives), so the
 // decal table is always sampled at mip 0.
 fn sample_decal_texture(texture_index: u32, uv: vec2<f32>) -> vec4<f32> {
-    texture_demand_note_level(texture_index, 0.0);
-    return textureSampleLevel(scene_textures[texture_index], scene_sampler, uv, 0.0);
+    return scene_texture_sample_level(texture_index, uv, 0.0);
 }
 
 fn fade_opacity(age: f32, delay: f32, time: f32) -> f32 {
