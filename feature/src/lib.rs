@@ -306,6 +306,8 @@ fn decal_collect_source(material_binding: helio_mats::MaterialBindingConfig) -> 
         "Decal Collect",
         helio_core::include_wgsl!("../shaders/decal_collect.wgsl"),
     );
+    // The demand snippet goes in before the lowering, which rewrites its reads.
+    let text = helio_mats::inline_texture_demand(&text);
     let src: &str = &text;
     if material_binding.uses_binding_arrays() {
         src.replace(
@@ -327,6 +329,7 @@ fn create_decal_texture_bgl(
 ) -> wgpu::BindGroupLayout {
     let mut entries: Vec<wgpu::BindGroupLayoutEntry> = Vec::new();
     material_binding.append_layout_entries(&mut entries, 0, wgpu::ShaderStages::COMPUTE);
+    material_binding.append_demand_layout_entry(&mut entries, 0, wgpu::ShaderStages::COMPUTE);
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Decal Textures BGL"),
         entries: &entries,
@@ -594,6 +597,7 @@ fn build_texture_bind_group(
         textures.texture_views,
         textures.sampler,
     );
+    material_binding.append_demand_bind_group_entry(&mut entries, 0, textures.demand);
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Decal Textures BG"),
         layout,
@@ -630,7 +634,8 @@ mod tests {
     /// fail at shader-compile time in a browser. Pin the coupling here.
     #[test]
     fn webgpu_fixup_rewrites_every_binding_array_in_the_real_shader() {
-        let src = helio_core::shader::resolve(include_str!("../shaders/decal_collect.wgsl"));
+        let inlined = helio_mats::inline_texture_demand(include_str!("../shaders/decal_collect.wgsl"));
+        let src = helio_core::shader::resolve(&inlined);
         let fixed = helio_mats::apply_webgpu_decal_bindings(
             &src,
             helio_mats::MAX_MATERIAL_TEXTURES.min(16),
@@ -652,7 +657,8 @@ mod tests {
 
     #[test]
     fn collect_shader_translates_portable_depth_to_gles() {
-        let src = helio_core::shader::resolve(include_str!("../shaders/decal_collect.wgsl"));
+        let inlined = helio_mats::inline_texture_demand(include_str!("../shaders/decal_collect.wgsl"));
+        let src = helio_core::shader::resolve(&inlined);
         let src = helio_mats::apply_webgpu_decal_bindings(&src, 1);
         let module = naga::front::wgsl::parse_str(&src)
             .expect("Decal Collect WGSL must parse after baseline binding expansion");
