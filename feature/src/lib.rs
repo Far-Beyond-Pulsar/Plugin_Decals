@@ -732,6 +732,17 @@ mod tests {
         .validate(&module)
         .expect("Decal Collect WGSL must validate");
 
+        // wgpu resolves pipeline-overridable constants before it writes GLSL (the GL
+        // writer rejects an `override`); do the same, so a function that reads one
+        // (the texture demand footprint) is written the way a device writes it.
+        let (module, info) = naga::back::pipeline_constants::process_overrides(
+            &module,
+            &info,
+            Some((naga::ShaderStage::Compute, "cs_main")),
+            &Default::default(),
+        )
+        .expect("Decal Collect overrides must resolve");
+
         let mut output = String::new();
         glsl::Writer::new(
             &mut output,
