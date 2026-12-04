@@ -233,6 +233,7 @@ fn collect(device: &wgpu::Device, queue: &wgpu::Queue, decals: &[GpuDecal]) -> V
     let feedback = helio_mats::create_feedback_buffer(device);
     let table = vec![&inputs[1]; pass.material_binding.max_textures];
     let identity = helio_mats::create_identity_entries(device, pass.material_binding.max_textures);
+    let graph_textures = helio_mats::create_empty_graph_textures(device);
     let textures = build_texture_bind_group(
         device,
         &pass.bgl_textures,
@@ -241,6 +242,7 @@ fn collect(device: &wgpu::Device, queue: &wgpu::Queue, decals: &[GpuDecal]) -> V
             texture_views: &table,
             sampler: &sampler,
             entries: &identity,
+            graph_textures: &graph_textures,
             demand: &demand,
             feedback: &feedback,
             feedback_origin: [0, 0],

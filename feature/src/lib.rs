@@ -612,7 +612,7 @@ fn build_texture_bind_group(
     } else {
         &textures.texture_views[..material_binding.max_textures.min(textures.texture_views.len())]
     };
-    material_binding.append_bind_group_entries(&mut entries, 0, views, textures.sampler, textures.entries);
+    material_binding.append_bind_group_entries(&mut entries, 0, views, textures.sampler, textures.entries, textures.graph_textures);
     material_binding.append_demand_bind_group_entry(&mut entries, 0, textures.demand);
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Decal Textures BG"),
