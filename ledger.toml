@@ -53,7 +53,7 @@ status = "verified"
 [[buffer]]
 key = "decals"
 producers = []
-consumers = ["helio-pass-decal"]
+consumers = ["decals_plugin", "helio-pass-decal"]
 owner = "helio-scene-derivations environment join (execution output, packed into MAX_DECALS rows)"
 disposition = "keep: the join places each enabled DecalComponent of a visible owner with a non-zero box and writes its world-to-decal transform from the owner's transform (#1058)"
 target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
