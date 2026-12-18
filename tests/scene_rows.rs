@@ -8,7 +8,7 @@ use std::sync::Arc;
 // The plugin as a game links it: its root, with every registration.
 use decals_plugin as _;
 
-use engine_backend::scene::{SceneWorldExt, SpawnObject, Transform, Visibility, attachments};
+use engine_backend::scene::{SceneWorldExt, SpawnObject, Transform, TransformValue, Visibility, attachments};
 use helio_core::ENTITY_GENERATIONS_KEY;
 use helio_scene_join::{
     BufferHandle, BufferKey, SceneBufferProjection, SceneDerivation, SceneDerivationContext,
@@ -139,11 +139,11 @@ fn decals_are_placed_in_their_owners_box() {
     let owner = place(
         &mut scene,
         "decal",
-        Transform {
+        Transform::new(TransformValue {
             position: [10.0, 2.0, -4.0],
             rotation: [0.0, 90.0, 0.0],
             scale: [2.0, 1.0, 1.0],
-        },
+        }),
     );
     let decal = DecalComponent {
         size: [4.0, 2.0, 6.0],
@@ -222,11 +222,11 @@ fn the_projects_decal_limit_sizes_the_pass_rows() {
         let owner = place(
             &mut scene,
             "decal",
-            Transform {
+            Transform::new(TransformValue {
                 position: [f64::from(x), 0.0, 0.0],
                 rotation: [0.0; 3],
                 scale: [1.0; 3],
-            },
+            }),
         );
         pulsar_world_registry::attach_value(&mut scene.world, owner, DecalComponent::default())
             .unwrap();
