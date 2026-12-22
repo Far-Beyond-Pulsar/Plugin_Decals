@@ -343,3 +343,15 @@ fn every_pixel_matches_a_loop_over_every_decal() {
         assert!(spot[0] > 0.7, "the last row's decal shows: {spot:?}");
     }
 }
+
+/// The kernel's decal walk is bounded by its mask, which holds exactly the
+/// most rows the pass accepts: no decal is cut.
+#[test]
+fn the_tile_mask_holds_every_decal_the_pass_accepts() {
+    let source = include_str!("../shaders/decal_collect.wgsl");
+    assert!(source.contains(&format!(
+        "const DECAL_MASK_WORDS: u32 = {}u;",
+        MAX_DECAL_LIMIT / 32
+    )));
+    assert!(source.contains("min(globals.decal_count, DECAL_MASK_WORDS * 32u)"));
+}
