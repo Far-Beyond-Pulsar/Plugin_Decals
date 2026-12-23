@@ -23,7 +23,8 @@ pub struct DecalSourceRow {
     #[gpu]
     pub transform: [f32; 16],
     /// The rest of the pass row: colour and opacity, texture slots, blend,
-    /// type, fade, age and normal adaptation.
+    /// type, fade, age, normal adaptation and the packed order and screen size
+    /// limit (an integer, copied as bits).
     #[gpu]
     pub params: [f32; 16],
 }

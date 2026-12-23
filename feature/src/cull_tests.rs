@@ -129,6 +129,19 @@ fn collect_from(
     flags: impl Fn(u32) -> f32,
     levels: &[&[u8]],
 ) -> Vec<[u8; 4]> {
+    collect_seen(device, queue, decals, flags, levels, None)
+}
+
+/// [`collect_from`] through a perspective view: its eye and the vertical scale
+/// of its projection. Positions stay what [`position`] says.
+fn collect_seen(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    decals: &[GpuDecal],
+    flags: impl Fn(u32) -> f32,
+    levels: &[&[u8]],
+    seen: Option<(Vec3, f32)>,
+) -> Vec<[u8; 4]> {
     let camera = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size: 2 * std::mem::size_of::<helio_core::GpuCameraUniforms>() as u64,
@@ -137,6 +150,10 @@ fn collect_from(
     });
     let mut view: helio_core::GpuCameraUniforms = bytemuck::Zeroable::zeroed();
     view.inv_view_proj = Mat4::IDENTITY.to_cols_array();
+    if let Some((eye, scale)) = seen {
+        view.position_near = [eye.x, eye.y, eye.z, 0.1];
+        view.proj[5] = scale;
+    }
     queue.write_buffer(&camera, 0, bytemuck::bytes_of(&view));
 
     let pass = DecalPass::new(device, queue, &camera, WIDTH, HEIGHT);
@@ -416,6 +433,75 @@ fn every_pixel_matches_a_loop_over_every_decal() {
         let (spot, _) = expected(&decals, 30, 10);
         assert!(spot[0] > 0.7, "the last row's decal shows: {spot:?}");
     }
+}
+
+/// Where two decals overlap the higher order lies on top, whichever row it is
+/// in; equal orders keep row order.
+#[test]
+fn the_higher_sort_order_lies_on_top() {
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    let over = |color: [f32; 4], order| {
+        let mut row = decal(position(5, 10), Vec3::new(0.2, 0.2, 0.05), 0.0, color);
+        row.order_limit = crate::order_limit(order, 0.0);
+        row
+    };
+    let (red, blue) = ([1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]);
+    for (first, second, top) in [
+        (0, 0, 2),
+        (7, 7, 2),
+        (1, 0, 0),
+        (0, 1, 2),
+        (-1, -2, 0),
+        (127, -128, 0),
+        (-128, 127, 2),
+        (1000, 127, 2),
+    ] {
+        let rows = [over(red, first), over(blue, second)];
+        let got = collect(&device, &queue, &rows)[(10 * WIDTH + 5) as usize];
+        assert!(
+            got[top] > 250 && got[2 - top] < 5,
+            "orders {first} and {second}: {got:?}"
+        );
+    }
+    // Three orders in one tile, none of them in row order.
+    let green = [0.0, 1.0, 0.0, 1.0];
+    let rows = [over(red, 40), over(green, 90), over(blue, -3)];
+    let got = collect(&device, &queue, &rows)[(10 * WIDTH + 5) as usize];
+    assert!(got[1] > 250 && got[0] < 5 && got[2] < 5, "{got:?}");
+}
+
+/// A decal under its screen size limit is not drawn and leaves every pixel as
+/// it was; from twice the limit it is whole, and in between partly there.
+#[test]
+fn a_decal_too_small_on_screen_fades_out() {
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    let center = position(5, 10);
+    let mut row = decal(center, Vec3::new(0.1, 0.1, 0.05), 0.0, [1.0, 0.0, 0.0, 1.0]);
+    // The bounding sphere's radius is 0.15: `distance` away, with a projection
+    // scale of 1, it spans 0.15 / distance of the view's height.
+    let at = |limit: f32, distance: f32| {
+        let mut row = row;
+        row.order_limit = crate::order_limit(0, limit);
+        let eye = center + Vec3::Z * distance;
+        collect_seen(&device, &queue, &[row], |_| 0.0, PLAIN, Some((eye, 1.0)))
+    };
+    let red = |pixels: &[[u8; 4]]| f32::from(pixels[(10 * WIDTH + 5) as usize][0]);
+    assert!(red(&at(0.1, 0.5)) > 250.0, "near: whole");
+    let half = red(&at(0.1, 1.0));
+    assert!((half - 0.6 * 255.0).abs() <= 2.0, "halfway: {half}");
+    assert!(
+        at(0.1, 3.0).iter().all(|p| *p == [51, 51, 51, 255]),
+        "far: gone"
+    );
+    assert!(red(&at(0.0, 3.0)) > 250.0, "no limit: whole at any distance");
+    row.order_limit = 0;
+    assert!(red(&collect(&device, &queue, &[row])) > 250.0);
 }
 
 /// A decal with a depth fade is whole in the middle of its box, half gone half
