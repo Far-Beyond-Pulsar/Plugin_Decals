@@ -22,7 +22,7 @@ status = "verified"
 
 [[schema]]
 type = "DecalSourceRow"
-path = "decals_component::DecalSourceRow"
+path = "decals_component::rows::DecalSourceRow"
 buffers = ["decal_sources"]
 clears_on_remove = true
 releases_var_len = false
@@ -86,9 +86,9 @@ status = "verified"
 
 [[site]]
 pattern = "asset-binding"
-file = "plugins/vendor/decals/component/src/lib.rs"
+file = "plugins/vendor/decals/component/src/rows.rs"
 count = 1
-owner = "plugins/vendor/decals/component/src/lib.rs"
+owner = "plugins/vendor/decals/component/src/rows.rs"
 disposition = "keep: the kind's own, moved with it into its plugin (plugin-migration.md Phases B and C)"
 target_contract = "Phase C; plugin-migration.md"
 test = "none: no test names this row; the owning plugin's suites cover its behaviour"
