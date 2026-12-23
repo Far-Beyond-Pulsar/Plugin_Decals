@@ -79,7 +79,7 @@ impl DecalPass {
     ) -> Self {
         let material_binding = collect_table_binding(device.features(), device.limits());
         let collect_src = decal_collect_source(material_binding);
-        let collect_mod = helio_core::shader::module(device, "Decal Collect", &collect_src);
+        let collect_mod = helio_core::shader::module_with(device, "Decal Collect", &collect_src, COLLECT_SNIPPETS);
         let apply_mod = helio_core::shader::module(
             device,
             "Decal Apply",
@@ -330,6 +330,11 @@ fn collect_table_binding(
     }
     binding
 }
+
+/// The shared text `decal_collect.wgsl` names (`//!use`) beside the prelude and the texture
+/// table: the surface's flags.
+const COLLECT_SNIPPETS: &[helio_core::shader::ShaderSnippet] =
+    &[helio_frame_api::gbuffer::SURFACE_SNIPPET];
 
 /// Decal collect shader source, resized to this platform's bindless table.
 ///
@@ -706,13 +711,11 @@ mod tests {
     /// fail at shader-compile time in a browser. Pin the coupling here.
     #[test]
     fn webgpu_fixup_rewrites_every_binding_array_in_the_real_shader() {
-        let inlined = helio_mats::inline_texture_demand(include_str!("../shaders/decal_collect.wgsl"));
-        let src = helio_core::shader::resolve(&inlined);
-        let fixed = helio_mats::MaterialBindingConfig {
+        let source = decal_collect_source(helio_mats::MaterialBindingConfig {
             mode: helio_mats::MaterialBindingMode::Expanded,
             max_textures: helio_mats::MAX_MATERIAL_TEXTURES.min(16),
-        }
-        .lower_scene_texture_table(&src);
+        });
+        let fixed = helio_core::shader::resolve_with(&source, COLLECT_SNIPPETS);
 
         assert!(
             !fixed.contains("binding_array"),
@@ -730,13 +733,11 @@ mod tests {
 
     #[test]
     fn collect_shader_translates_portable_depth_to_gles() {
-        let inlined = helio_mats::inline_texture_demand(include_str!("../shaders/decal_collect.wgsl"));
-        let src = helio_core::shader::resolve(&inlined);
-        let src = helio_mats::MaterialBindingConfig {
+        let source = decal_collect_source(helio_mats::MaterialBindingConfig {
             mode: helio_mats::MaterialBindingMode::Expanded,
             max_textures: 1,
-        }
-        .lower_scene_texture_table(&src);
+        });
+        let src = helio_core::shader::resolve_with(&source, COLLECT_SNIPPETS);
         let module = naga::front::wgsl::parse_str(&src)
             .expect("Decal Collect WGSL must parse after baseline binding expansion");
         let info = naga::valid::Validator::new(
