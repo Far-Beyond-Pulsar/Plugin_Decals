@@ -53,10 +53,21 @@ struct DecalGlobals { decal_count: u32, frame: u32, _pad0: u32, _pad1: u32 }
 // The mip each table slot is read at this frame (`texture_demand.wgsl`).
 //!declare texture_demand(1, 0)
 
-// Compute shaders cannot use textureSample (no implicit derivatives), so the
-// decal table is always sampled at mip 0.
-fn sample_decal_texture(texture_index: u32, uv: vec2<f32>) -> vec4<f32> {
-    return scene_texture_sample_level(texture_index, uv, 0.0);
+// A compute stage has no implicit derivatives: `dx` and `dy` are how far the
+// decal's UV moves to the next pixel across and down.
+fn sample_decal_texture(texture_index: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+    return scene_texture_sample_grad(texture_index, uv, dx, dy);
+}
+
+/// The world position at `ndc` (xy) and `depth`.
+fn world_at(ndc: vec2<f32>, depth: f32) -> vec3<f32> {
+    let world = cameras[0].view_proj_inv * vec4<f32>(ndc, depth, 1.0);
+    return world.xyz / world.w;
+}
+
+/// A step in decal space as a step in the decal's UV.
+fn decal_uv_step(transform: mat4x4<f32>, step: vec3<f32>) -> vec2<f32> {
+    return (transform * vec4<f32>(step, 0.0)).xy * vec2<f32>(0.5, -0.5);
 }
 
 fn fade_opacity(age: f32, delay: f32, time: f32) -> f32 {
@@ -165,16 +176,25 @@ fn cs_main(
         vec4<f32>(1.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 1.0, 0.0, 0.0),
         vec4<f32>(0.0, 0.0, 1.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0));
     var content_pos = vec3<f32>(0.0);
+    // To the next pixel across and down at the same depth: the least of the
+    // surface a pixel covers, so a decal is never softer than its surface.
+    var step_x = vec3<f32>(0.0);
+    var step_y = vec3<f32>(0.0);
     if drawn {
         let uv_scr = vec2<f32>((f32(pxl.x)+0.5)/f32(sz.x), (f32(pxl.y)+0.5)/f32(sz.y));
-        let ndc = vec4<f32>(uv_scr.x*2.0-1.0, 1.0-uv_scr.y*2.0, depth, 1.0);
-        let world = cameras[0].view_proj_inv * ndc;
-        let world_pos = world.xyz / world.w;
+        let ndc = vec2<f32>(uv_scr.x*2.0-1.0, 1.0-uv_scr.y*2.0);
+        let world_pos = world_at(ndc, depth);
         let remap = gbuffer_remap_of(textureLoad(gbuf_surface, pxl, 0).rg);
         if remap >= 0 {
             to_content = view_remaps[remap];
         }
         content_pos = (to_content * vec4<f32>(world_pos, 1.0)).xyz;
+        // An upscaled view reads finer levels (`UpscaleOptions`).
+        let footprint = exp2(bitcast<f32>(cameras[0].view_info.x));
+        let across = world_at(ndc + vec2<f32>(2.0 / f32(sz.x), 0.0), depth) - world_pos;
+        let down = world_at(ndc - vec2<f32>(0.0, 2.0 / f32(sz.y)), depth) - world_pos;
+        step_x = (to_content * vec4<f32>(across * footprint, 0.0)).xyz;
+        step_y = (to_content * vec4<f32>(down * footprint, 0.0)).xyz;
     }
     tile_positions[lane] = vec4<f32>(content_pos, select(0.0, 1.0, drawn));
     workgroupBarrier();
@@ -246,11 +266,14 @@ fn cs_main(
             let duv = vec2<f32>(dl.x*0.5+0.5, 0.5-dl.y*0.5);
             let duvc = clamp(duv, vec2<f32>(0.0), vec2<f32>(1.0));
 
+            let duv_dx = decal_uv_step(d.transform, step_x);
+            let duv_dy = decal_uv_step(d.transform, step_y);
+
             let tint = d.color;
 
             var decal_albedo = vec4<f32>(1.0);
             if d.albedo_texture_index != NO_TEXTURE {
-                decal_albedo = sample_decal_texture(d.albedo_texture_index, duvc);
+                decal_albedo = sample_decal_texture(d.albedo_texture_index, duvc, duv_dx, duv_dy);
             }
 
             // The texture's alpha is the decal's shape mask, so it gates every
@@ -267,7 +290,7 @@ fn cs_main(
             let has_normal_map = d.normal_texture_index != NO_TEXTURE;
             var fnrm = wn;
             if has_normal_map {
-                let tn = sample_decal_texture(d.normal_texture_index, duvc).xyz * 2.0 - 1.0;
+                let tn = sample_decal_texture(d.normal_texture_index, duvc, duv_dx, duv_dy).xyz * 2.0 - 1.0;
                 // normal_adapt re-anchors the perturbation to the surface the decal
                 // landed on, rather than the decal's own projection frame.
                 fnrm = select(
