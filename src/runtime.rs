@@ -2,10 +2,7 @@
 //! runtime contribution, grouped by the engine seam it plugs into.
 
 use decals_component::DecalComponent;
-use engine_backend::scene::helio_bridge::SceneRowsRegistration;
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
-use engine_backend::subsystems::render::RenderFeatureRegistration;
-use helio_component::texture_assets::TextureBindingRegistration;
 
 /// Everything the plugin registers for a game (and the editor).
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
@@ -25,7 +22,16 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         seed: decals_component::seed_new,
     });
 
-    // ── Rendering ───────────────────────────────────────────────────────────
+    #[cfg(feature = "gpu")]
+    build_rendering(p);
+}
+
+/// What draws them.
+#[cfg(feature = "gpu")]
+fn build_rendering(p: &mut pulsar_plugins::PluginBuilder) {
+    use engine_backend::scene::helio_bridge::SceneRowsRegistration;
+    use engine_backend::subsystems::render::RenderFeatureRegistration;
+    use helio_component::texture_assets::TextureBindingRegistration;
 
     // The decal drawer, after the G-buffer's.
     p.add(RenderFeatureRegistration {
@@ -45,12 +51,12 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
 
     // The project's `decals` settings group: the limit the rows above are
     // packed to.
-    p.add(pulsar_settings::project::rendering::SettingsGroupRegistration {
-        origin: p.origin(),
-        group: &decals_component::DECAL_SETTINGS,
-    });
-
-    // ── Assets ──────────────────────────────────────────────────────────────
+    p.add(
+        pulsar_settings::project::rendering::SettingsGroupRegistration {
+            origin: p.origin(),
+            group: &decals_component::DECAL_SETTINGS,
+        },
+    );
 
     // A decal takes in its loaded albedo image.
     p.add(TextureBindingRegistration {
@@ -62,10 +68,10 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
 
 #[cfg(test)]
 mod tests {
-    use engine_backend::subsystems::render::helio_renderer::render_features;
-
+    #[cfg(feature = "gpu")]
     #[test]
     fn registers_its_feature() {
+        use engine_backend::subsystems::render::helio_renderer::render_features;
         let features = render_features::plugin_features();
         assert!(
             features.ids().contains(&"helio.decals"),
@@ -82,9 +88,10 @@ mod tests {
             .into_iter()
             .filter(|summary| summary.origin == pulsar_plugins::origin!())
             .collect();
-        assert!(ours
-            .iter()
-            .any(|summary| summary.category == "component.class"));
+        assert!(
+            ours.iter()
+                .any(|summary| summary.category == "component.class")
+        );
         for summary in &ours {
             assert_eq!(
                 pulsar_plugins::plugin_of(summary.origin).map(|plugin| plugin.id.as_str()),

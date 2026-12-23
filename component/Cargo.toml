@@ -10,9 +10,18 @@ description = "Decals (pulsar.decals): the decal component, its rows, image bind
 name = "decals_component"
 
 [features]
-# `#[derive(SceneStore)]` checks the deriving crate's own `gpu` feature.
 default = ["gpu"]
-gpu = []
+# The rendering half: the rows, the pass and the images. A dedicated server
+# builds the component without it.
+gpu = [
+    "dep:bytemuck",
+    "dep:wgpu",
+    "dep:helio-feature-api",
+    "dep:helio-scene-join",
+    "dep:helio-pass-decal",
+    "helio_component/gpu",
+    "pulsar_scenedb/gpu",
+]
 
 [dependencies]
 engine_class_derive = { workspace = true }
@@ -26,11 +35,11 @@ engine_state = { workspace = true }
 tracing = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-bytemuck = { workspace = true, features = ["derive"] }
-wgpu = { workspace = true }
-helio-feature-api = { workspace = true }
-helio-scene-join = { workspace = true }
-helio-pass-decal = { workspace = true }
+bytemuck = { workspace = true, features = ["derive"], optional = true }
+wgpu = { workspace = true, optional = true }
+helio-feature-api = { workspace = true, optional = true }
+helio-scene-join = { workspace = true, optional = true }
+helio-pass-decal = { workspace = true, optional = true }
 
 [lints]
 workspace = true

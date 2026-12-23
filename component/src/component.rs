@@ -153,6 +153,7 @@ impl DecalComponent {
     /// `albedo_slot` (`u32::MAX`: none): every field but the transform,
     /// which the environment join builds from the owner. Permanent: its fade
     /// time is zero. Opacity is the colour's alpha, zero while disabled.
+    #[cfg(feature = "gpu")]
     pub fn to_row(&self, albedo_slot: u32) -> helio_pass_decal::DecalRow {
         let opacity = if self.enabled {
             self.opacity.clamp(0.0, 1.0)
@@ -266,6 +267,7 @@ mod tests {
     use super::*;
     use pulsar_reflection::EngineClass;
 
+    #[cfg(feature = "gpu")]
     #[test]
     fn an_authored_decal_is_permanent_and_carries_its_opacity() {
         let mut decal = DecalComponent {
