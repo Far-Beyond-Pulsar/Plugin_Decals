@@ -113,7 +113,7 @@ pub fn decal_rows(
 }
 
 /// The decal limit setting, for the plugin root to register and apply.
-pub use helio_pass_decal::{decal_limit, DECAL_SETTINGS};
+pub use helio_pass_decal::{DECAL_SETTINGS, decal_limit};
 
 /// The decals' feature: the decal drawer after the G-buffer's.
 pub fn render_features() -> helio_feature_api::FeatureSet {

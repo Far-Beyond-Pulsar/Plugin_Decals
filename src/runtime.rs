@@ -51,10 +51,12 @@ fn build_rendering(p: &mut pulsar_plugins::PluginBuilder) {
 
     // The project's `decals` settings group: the limit the rows above are
     // packed to.
-    p.add(pulsar_settings::project::rendering::SettingsGroupRegistration {
-        origin: p.origin(),
-        group: &decals_component::DECAL_SETTINGS,
-    });
+    p.add(
+        pulsar_settings::project::rendering::SettingsGroupRegistration {
+            origin: p.origin(),
+            group: &decals_component::DECAL_SETTINGS,
+        },
+    );
 
     // A decal takes in its loaded albedo image.
     p.add(TextureBindingRegistration {
@@ -86,9 +88,10 @@ mod tests {
             .into_iter()
             .filter(|summary| summary.origin == pulsar_plugins::origin!())
             .collect();
-        assert!(ours
-            .iter()
-            .any(|summary| summary.category == "component.class"));
+        assert!(
+            ours.iter()
+                .any(|summary| summary.category == "component.class")
+        );
         for summary in &ours {
             assert_eq!(
                 pulsar_plugins::plugin_of(summary.origin).map(|plugin| plugin.id.as_str()),
