@@ -155,6 +155,7 @@ fn collect(device: &wgpu::Device, queue: &wgpu::Queue, decals: &[GpuDecal]) -> V
             format,
             usage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         };
         match bytes {
             Some(bytes) => device.create_texture_with_data(
