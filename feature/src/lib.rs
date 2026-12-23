@@ -662,7 +662,10 @@ mod cull_tests;
 mod tests {
     use std::sync::Arc;
 
-    use super::{collect_table_binding, DecalPass, COLLECT_SAMPLED_INPUTS};
+    use super::{
+        collect_table_binding, decal_collect_source, DecalPass, COLLECT_SAMPLED_INPUTS,
+        COLLECT_SNIPPETS,
+    };
     use naga::back::glsl;
 
     /// Where the table takes a binding a texture the collect pass fits its six
