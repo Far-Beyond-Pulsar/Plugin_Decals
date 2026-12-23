@@ -8,13 +8,22 @@ description = "Decals (`pulsar.decals`): the plugin's root crate, the one place 
 autoexamples = false
 
 [features]
+default = ["gpu"]
+# What draws the plugin's components. A dedicated server builds the plugin
+# without it: the components are there, with nothing to show them.
+gpu = [
+    "dep:helio-scene-join",
+    "dep:wgpu",
+    "decals_component/gpu",
+    "engine_backend/render",
+]
 # The plugin as a library of its own, loaded by the editor from plugins/editor:
 # cargo build -p <this package> --release --features dll
 dll = ["editor", "dep:plugin_editor_api", "plugin_editor_api/editor", "plugin_editor_api/shared-dylibs"]
 # Nothing yet: the plugin registers no editor UI (the inspector edits
 # its component through reflected properties). Hosts turn it on with the
 # rest of the installed set's editor registrations.
-editor = []
+editor = ["gpu"]
 
 [dependencies]
 # The plugin library's editor plugin entry point (feature `dll`).
@@ -22,13 +31,13 @@ plugin_editor_api = { workspace = true, optional = true }
 # The plugin gate and the registrations' collection.
 pulsar_plugins = { workspace = true }
 # The plugin's crates.
-decals_component = { workspace = true }
+decals_component = { path = "component", default-features = false }
 # The decal limit setting, applied to the scene join's packed rows.
 engine_state = { workspace = true }
-helio-scene-join = { workspace = true }
-wgpu = { workspace = true }
+helio-scene-join = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true }
 # The engine seams the plugin registers into.
-engine_backend = { path = "../../../crates/core/engine_backend", default-features = false, features = ["render"] }
+engine_backend = { path = "../../../crates/core/engine_backend", default-features = false }
 helio_component = { workspace = true }
 pulsar_settings = { workspace = true }
 pulsar_world_registry = { workspace = true }

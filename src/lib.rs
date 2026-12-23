@@ -40,6 +40,7 @@ pub fn build(p: &mut pulsar_plugins::PluginBuilder) {
 
 pub use decals_component;
 
+#[cfg(feature = "gpu")]
 mod limit;
 pub mod runtime;
 
