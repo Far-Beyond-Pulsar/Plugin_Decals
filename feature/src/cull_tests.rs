@@ -114,6 +114,16 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
 
 /// The albedo the collect kernel writes with `decals` in the rows.
 fn collect(device: &wgpu::Device, queue: &wgpu::Queue, decals: &[GpuDecal]) -> Vec<[u8; 4]> {
+    collect_flagged(device, queue, decals, |_| 0.0)
+}
+
+/// [`collect`] over surfaces whose flags, as the G-buffer holds them, are `flags` of the column.
+fn collect_flagged(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    decals: &[GpuDecal],
+    flags: impl Fn(u32) -> f32,
+) -> Vec<[u8; 4]> {
     let camera = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size: 2 * std::mem::size_of::<helio_core::GpuCameraUniforms>() as u64,
@@ -196,6 +206,14 @@ fn collect(device: &wgpu::Device, queue: &wgpu::Queue, decals: &[GpuDecal]) -> V
         sampled,
         Some(&vec![0; pixels * 4]),
     );
+    let extra: Vec<f32> = (0..HEIGHT)
+        .flat_map(|_| (0..WIDTH).flat_map(|x| [0.0, 0.0, 0.0, flags(x)]))
+        .collect();
+    let extra = texture(
+        wgpu::TextureFormat::Rgba32Float,
+        sampled,
+        Some(bytemuck::cast_slice(&extra)),
+    );
     let storage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC;
     let outputs = [
         wgpu::TextureFormat::Rgba8Unorm,
@@ -204,7 +222,7 @@ fn collect(device: &wgpu::Device, queue: &wgpu::Queue, decals: &[GpuDecal]) -> V
         wgpu::TextureFormat::Rgba16Float,
     ]
     .map(|format| texture(format, storage, None));
-    let inputs = [depths, albedo, normal, orm, emissive, surface]
+    let inputs = [depths, albedo, normal, orm, emissive, surface, extra]
         .map(|t| t.create_view(&Default::default()));
     let output_views = [0, 1, 2, 3].map(|i| outputs[i].create_view(&Default::default()));
 
@@ -226,6 +244,7 @@ fn collect(device: &wgpu::Device, queue: &wgpu::Queue, decals: &[GpuDecal]) -> V
             bind_tex(11, &output_views[3]),
             bind_tex(12, &inputs[5]),
             bind_buf(13, &pass.no_remaps),
+            bind_tex(14, &inputs[6]),
         ],
     });
     let sampler = device.create_sampler(&Default::default());
@@ -372,6 +391,26 @@ fn a_depth_fade_takes_a_decal_out_toward_its_end_faces() {
             (f32::from(written[0]) - want).abs() <= 2.0,
             "z {z}, fade {fade}: wrote {written:?}, expected red {want}"
         );
+    }
+}
+
+/// A decal paints the object that takes decals and leaves the one beside it, whose surface
+/// says it takes none, as it was; the other flags of a surface change nothing.
+#[test]
+fn a_surface_that_takes_no_decals_keeps_its_own_look() {
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    // One box over the whole near surface, which columns 4 to 7 share between two objects.
+    let row = decal(Vec3::new(0.0, 0.0, 0.5), Vec3::new(3.0, 3.0, 0.1), 0.0, [1.0, 0.0, 0.0, 1.0]);
+    let written = collect_flagged(&device, &queue, &[row], |x| if x < 6 { 255.0 } else { 256.0 + 8.0 });
+    let at = |x: u32| written[(10 * WIDTH + x) as usize];
+    for x in [4, 5] {
+        assert!(at(x)[0] > 250, "column {x} takes the decal: {:?}", at(x));
+    }
+    for x in [6, 7] {
+        assert_eq!(at(x), [51, 51, 51, 255], "column {x} takes none");
     }
 }
 

@@ -97,7 +97,7 @@ impl DecalPass {
 
         // BGL collect: camera(0) + globals(1) + decals(2) + Hi-Z mip 0(3) + gbuf(4-7) + temp_out(8-11)
         // + the G-buffer's surface tags (12) + the frame's remaps (13: a
-        // remapped pixel's content world)
+        // remapped pixel's content world) + the surface's flags (14)
         let bgl_collect = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Decal Collect BGL"),
             entries: &[
@@ -131,6 +131,7 @@ impl DecalPass {
                 ),
                 bgl_entry_tex(12, wgpu::TextureSampleType::Float { filterable: false }),
                 bgl_entry_buf(13, wgpu::BufferBindingType::Uniform),
+                bgl_entry_tex(14, wgpu::TextureSampleType::Float { filterable: false }),
             ],
         });
         // Bound while nothing publishes remaps; never read then (no pixel is
@@ -419,6 +420,7 @@ impl RenderPass for DecalPass {
     fn declare_resources(&self, builder: &mut ResourceBuilder) {
         builder.read(helio_frame_api::gbuffer::GROUP);
         builder.read(helio_frame_api::gbuffer::SURFACE);
+        builder.read(helio_frame_api::gbuffer::EXTRA);
         builder.read(helio_frame_api::depth::HIZ);
         builder.read(helio_mats::MATERIAL_TEXTURES);
     }
@@ -479,6 +481,13 @@ impl RenderPass for DecalPass {
             Some(v) => v,
             None => return Ok(()),
         };
+        let extra_view = match ctx.registry.read::<&wgpu::TextureView>(
+            helio_core::ResourceKey::new(helio_frame_api::gbuffer::EXTRA),
+            self.name(),
+        ) {
+            Some(v) => v,
+            None => return Ok(()),
+        };
         // The materials' texture table (a decal's textures are in it),
         // published every frame by the materials plugin; without it no
         // decal has a texture to draw.
@@ -529,6 +538,7 @@ impl RenderPass for DecalPass {
                     bind_tex(11, te),
                     bind_tex(12, surface_view),
                     bind_buf(13, remaps),
+                    bind_tex(14, extra_view),
                 ],
             },
         );

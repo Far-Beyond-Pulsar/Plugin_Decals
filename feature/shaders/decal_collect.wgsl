@@ -1,5 +1,6 @@
 enable wgpu_binding_array;
 //!use helio_prelude
+//!use frame_surface
 //!use texture_demand
 //!use scene_texture_table
 
@@ -41,6 +42,8 @@ struct DecalGlobals { decal_count: u32, _pad0: u32, _pad1: u32, _pad2: u32 }
 // `helio_frame_api::lighting::VIEW_REMAPS`: per remap, the drawn space to the
 // content's own world. A uniform: the compute stage binds enough storage.
 @group(0) @binding(13) var<uniform> view_remaps: array<mat4x4<f32>, 1024>;
+// The surface's flags are its alpha (`gbuffer_surface_texels`).
+@group(0) @binding(14) var gbuf_extra: texture_2d<f32>;
 // Scene-wide bindless texture table, shared with the GBuffer pass. Indexed by
 // GpuDecal::albedo_texture_index, which is a texture slot (TextureId::slot()).
 //!declare scene_texture_table(1, 0)
@@ -79,6 +82,12 @@ fn blend_mul(back: vec4<f32>, front: vec4<f32>) -> vec4<f32> {
 }
 fn blend_nrm(back: vec3<f32>, front: vec3<f32>, a: f32) -> vec3<f32> {
     return normalize(mix(back, front, a));
+}
+
+/// Whether the object the pixel shows takes decals (`SURFACE_FLAG_NO_DECALS`).
+fn takes_decals(pxl: vec2<i32>) -> bool {
+    let flags = u32(round(max(textureLoad(gbuf_extra, pxl, 0).a, 0.0)));
+    return (flags & SURFACE_FLAG_NO_DECALS) == 0u;
 }
 
 /// Rotate a decal tangent-space normal into world space.
@@ -203,8 +212,14 @@ fn cs_main(
     let content_rotation = mat3x3<f32>(to_content[0].xyz, to_content[1].xyz, to_content[2].xyz);
     let content_normal = normalize(content_rotation * en.xyz);
     let words = (count + 31u) / 32u;
+    // Asked once, and only in a tile some decal reaches.
+    var asked = false;
     for (var word = 0u; word < words; word = word + 1u) {
         var bits = atomicLoad(&tile_mask[word]);
+        if bits != 0u && !asked {
+            asked = true;
+            if !takes_decals(pxl) { break; }
+        }
         while bits != 0u {
             let row = word * 32u + firstTrailingBit(bits);
             bits = bits & (bits - 1u);
