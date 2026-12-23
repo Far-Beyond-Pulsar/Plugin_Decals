@@ -1,11 +1,11 @@
-//! Tiled culling on a GPU: the production collect kernel over a synthetic
-//! G-buffer, every pixel against a CPU loop over every decal. Skips without
-//! an adapter.
+//! The production kernels on a GPU over a synthetic G-buffer: every pixel
+//! against a CPU loop over every decal, and what no decal paints left as it
+//! was. Skips without an adapter.
 
 use glam::{Mat4, Quat, Vec3};
 use wgpu::util::DeviceExt;
 
-use super::{bind_buf, bind_tex, build_texture_bind_group, DecalPass};
+use super::{bind_buf, bind_tex, build_texture_bind_group, DecalPass, TILE};
 use crate::{DecalGlobals, GpuDecal, MAX_DECAL_LIMIT};
 
 // Three tiles by two, the last of each partial.
@@ -112,17 +112,22 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
     .ok()
 }
 
-/// The albedo the collect kernel writes with `decals` in the rows.
+/// What the decals sample: white, unless a test says otherwise.
+const PLAIN: &[&[u8]] = &[&[255; 4]];
+
+/// The G-buffer's albedo after both kernels ran with `decals` in the rows.
 fn collect(device: &wgpu::Device, queue: &wgpu::Queue, decals: &[GpuDecal]) -> Vec<[u8; 4]> {
-    collect_flagged(device, queue, decals, |_| 0.0)
+    collect_from(device, queue, decals, |_| 0.0, PLAIN)
 }
 
-/// [`collect`] over surfaces whose flags, as the G-buffer holds them, are `flags` of the column.
-fn collect_flagged(
+/// [`collect`] over surfaces whose flags, as the G-buffer holds them, are `flags` of the column,
+/// with the square texture of `levels` (RGBA8, the largest first) in every slot.
+fn collect_from(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     decals: &[GpuDecal],
     flags: impl Fn(u32) -> f32,
+    levels: &[&[u8]],
 ) -> Vec<[u8; 4]> {
     let camera = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
@@ -140,9 +145,9 @@ fn collect_flagged(
         0,
         bytemuck::bytes_of(&DecalGlobals {
             decal_count: decals.len() as u32,
+            frame: 0,
             _pad0: 0,
             _pad1: 0,
-            _pad2: 0,
         }),
     );
     let rows = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -151,7 +156,7 @@ fn collect_flagged(
         usage: wgpu::BufferUsages::STORAGE,
     });
 
-    let texture = |format, usage, bytes: Option<&[u8]>| {
+    let texture = |format, usage, bytes: &[u8]| {
         let descriptor = wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d {
@@ -166,15 +171,12 @@ fn collect_flagged(
             usage,
             view_formats: &[],
         };
-        match bytes {
-            Some(bytes) => device.create_texture_with_data(
-                queue,
-                &descriptor,
-                wgpu::util::TextureDataOrder::LayerMajor,
-                bytes,
-            ),
-            None => device.create_texture(&descriptor),
-        }
+        device.create_texture_with_data(
+            queue,
+            &descriptor,
+            wgpu::util::TextureDataOrder::LayerMajor,
+            bytes,
+        )
     };
     let pixels = (WIDTH * HEIGHT) as usize;
     let sampled = wgpu::TextureUsages::TEXTURE_BINDING;
@@ -182,29 +184,35 @@ fn collect_flagged(
     let depths = texture(
         wgpu::TextureFormat::R32Float,
         sampled,
-        Some(bytemuck::cast_slice(&depths)),
+        bytemuck::cast_slice(&depths),
     );
+    // The G-buffer is read by the first kernel and written by the second.
+    let storage = wgpu::TextureUsages::STORAGE_BINDING;
     let base: Vec<u8> = [51, 51, 51, 255].repeat(pixels);
-    let albedo = texture(wgpu::TextureFormat::Rgba8Unorm, sampled, Some(&base));
+    let albedo = texture(
+        wgpu::TextureFormat::Rgba8Unorm,
+        sampled | storage | wgpu::TextureUsages::COPY_SRC,
+        &base,
+    );
     let normal = texture(
         wgpu::TextureFormat::Rgba16Float,
-        sampled,
-        Some(&vec![0; pixels * 8]),
+        sampled | storage,
+        &vec![0; pixels * 8],
     );
     let orm = texture(
         wgpu::TextureFormat::Rgba8Unorm,
-        sampled,
-        Some(&vec![0; pixels * 4]),
+        sampled | storage,
+        &vec![0; pixels * 4],
     );
     let emissive = texture(
         wgpu::TextureFormat::Rgba16Float,
-        sampled,
-        Some(&vec![0; pixels * 8]),
+        sampled | storage,
+        &vec![0; pixels * 8],
     );
     let surface = texture(
         wgpu::TextureFormat::Rg16Float,
         sampled,
-        Some(&vec![0; pixels * 4]),
+        &vec![0; pixels * 4],
     );
     let extra: Vec<f32> = (0..HEIGHT)
         .flat_map(|_| (0..WIDTH).flat_map(|x| [0.0, 0.0, 0.0, flags(x)]))
@@ -212,19 +220,25 @@ fn collect_flagged(
     let extra = texture(
         wgpu::TextureFormat::Rgba32Float,
         sampled,
-        Some(bytemuck::cast_slice(&extra)),
+        bytemuck::cast_slice(&extra),
     );
-    let storage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC;
-    let outputs = [
-        wgpu::TextureFormat::Rgba8Unorm,
-        wgpu::TextureFormat::Rgba16Float,
-        wgpu::TextureFormat::Rgba8Unorm,
-        wgpu::TextureFormat::Rgba16Float,
+    // The temporaries hold what an earlier frame left there.
+    let stale = [
+        (wgpu::TextureFormat::Rgba8Unorm, 4),
+        (wgpu::TextureFormat::Rgba16Float, 8),
+        (wgpu::TextureFormat::Rgba8Unorm, 4),
+        (wgpu::TextureFormat::Rgba16Float, 8),
     ]
-    .map(|format| texture(format, storage, None));
-    let inputs = [depths, albedo, normal, orm, emissive, surface, extra]
+    .map(|(format, bytes)| texture(format, sampled | storage, &vec![0; pixels * bytes]));
+    let inputs = [&depths, &albedo, &normal, &orm, &emissive, &surface, &extra]
         .map(|t| t.create_view(&Default::default()));
-    let output_views = [0, 1, 2, 3].map(|i| outputs[i].create_view(&Default::default()));
+    let output_views = stale.each_ref().map(|t| t.create_view(&Default::default()));
+    let tiles = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(WIDTH.div_ceil(TILE) * HEIGHT.div_ceil(TILE)) * 4,
+        usage: wgpu::BufferUsages::STORAGE,
+        mapped_at_creation: false,
+    });
 
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
@@ -245,12 +259,50 @@ fn collect_flagged(
             bind_tex(12, &inputs[5]),
             bind_buf(13, &pass.no_remaps),
             bind_tex(14, &inputs[6]),
+            bind_buf(15, &tiles),
         ],
     });
+    let apply = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pass.bgl_apply,
+        entries: &[
+            bind_buf(0, &tiles),
+            bind_tex(3, &output_views[0]),
+            bind_tex(4, &output_views[1]),
+            bind_tex(5, &output_views[2]),
+            bind_tex(6, &output_views[3]),
+            bind_tex(7, &inputs[1]),
+            bind_tex(8, &inputs[2]),
+            bind_tex(9, &inputs[3]),
+            bind_tex(10, &inputs[4]),
+        ],
+    });
+    let side = 1u32 << (levels.len() - 1);
+    let image = device
+        .create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: side,
+                    height: side,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: levels.len() as u32,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: sampled,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &levels.concat(),
+        )
+        .create_view(&Default::default());
     let sampler = device.create_sampler(&Default::default());
     let demand = helio_mats::create_demand_buffer(device, pass.material_binding.max_textures);
     let feedback = helio_mats::create_feedback_buffer(device);
-    let table = vec![&inputs[1]; pass.material_binding.max_textures];
+    let table = vec![&image; pass.material_binding.max_textures];
     let identity = helio_mats::create_identity_entries(device, pass.material_binding.max_textures);
     let graph_textures = helio_mats::create_empty_graph_textures(device);
     let textures = build_texture_bind_group(
@@ -283,10 +335,13 @@ fn collect_flagged(
         compute.set_pipeline(&pass.collect_pipeline);
         compute.set_bind_group(0, &bind_group, &[]);
         compute.set_bind_group(1, &textures, &[]);
-        compute.dispatch_workgroups(WIDTH.div_ceil(16), HEIGHT.div_ceil(16), 1);
+        compute.dispatch_workgroups(WIDTH.div_ceil(TILE), HEIGHT.div_ceil(TILE), 1);
+        compute.set_pipeline(&pass.apply_pipeline);
+        compute.set_bind_group(0, &apply, &[]);
+        compute.dispatch_workgroups(WIDTH.div_ceil(TILE), HEIGHT.div_ceil(TILE), 1);
     }
     encoder.copy_texture_to_buffer(
-        outputs[0].as_image_copy(),
+        albedo.as_image_copy(),
         wgpu::TexelCopyBufferInfo {
             buffer: &readback,
             layout: wgpu::TexelCopyBufferLayout {
@@ -295,7 +350,7 @@ fn collect_flagged(
                 rows_per_image: None,
             },
         },
-        outputs[0].size(),
+        albedo.size(),
     );
     queue.submit([encoder.finish()]);
     readback
@@ -403,8 +458,19 @@ fn a_surface_that_takes_no_decals_keeps_its_own_look() {
         return;
     };
     // One box over the whole near surface, which columns 4 to 7 share between two objects.
-    let row = decal(Vec3::new(0.0, 0.0, 0.5), Vec3::new(3.0, 3.0, 0.1), 0.0, [1.0, 0.0, 0.0, 1.0]);
-    let written = collect_flagged(&device, &queue, &[row], |x| if x < 6 { 255.0 } else { 256.0 + 8.0 });
+    let row = decal(
+        Vec3::new(0.0, 0.0, 0.5),
+        Vec3::new(3.0, 3.0, 0.1),
+        0.0,
+        [1.0, 0.0, 0.0, 1.0],
+    );
+    let written = collect_from(
+        &device,
+        &queue,
+        &[row],
+        |x| if x < 6 { 255.0 } else { 256.0 + 8.0 },
+        PLAIN,
+    );
     let at = |x: u32| written[(10 * WIDTH + x) as usize];
     for x in [4, 5] {
         assert!(at(x)[0] > 250, "column {x} takes the decal: {:?}", at(x));
@@ -412,6 +478,89 @@ fn a_surface_that_takes_no_decals_keeps_its_own_look() {
     for x in [6, 7] {
         assert_eq!(at(x), [51, 51, 51, 255], "column {x} takes none");
     }
+}
+
+/// A pixel no decal paints keeps what the G-buffer held, whatever the temporaries hold from
+/// earlier frames: in a tile a decal reaches, sky or surface, and in one none reaches.
+#[test]
+fn a_pixel_no_decal_paints_is_left_as_it_was() {
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    // On the near surface of the second tile, beside its strip of sky.
+    let row = decal(
+        position(30, 10),
+        Vec3::new(0.1, 0.1, 0.05),
+        0.0,
+        [1.0, 0.0, 0.0, 1.0],
+    );
+    let written = collect(&device, &queue, &[row]);
+    let at = |x: u32, y: u32| written[(y * WIDTH + x) as usize];
+    assert!(at(30, 10)[0] > 250, "the decal shows: {:?}", at(30, 10));
+    for (x, y, what) in [
+        (21, 10, "sky beside the decal"),
+        (24, 1, "a surface beside the decal"),
+        (5, 5, "a tile without a decal"),
+        (40, 20, "a partial tile without a decal"),
+    ] {
+        assert_eq!(at(x, y), [51, 51, 51, 255], "{what} ({x}, {y})");
+    }
+}
+
+/// A decal is read at the level a pixel covers: one that spans few pixels from a small level,
+/// one that spans many times the screen from the largest.
+#[test]
+fn a_decal_reads_the_level_a_pixel_covers() {
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    // 64 texels a side: red at the largest level, green at every other.
+    let levels: Vec<Vec<u8>> = (0..7)
+        .map(|level| {
+            let texel = if level == 0 {
+                [255, 0, 0, 255]
+            } else {
+                [0, 255, 0, 255]
+            };
+            texel.repeat(1 << (2 * (6 - level)))
+        })
+        .collect();
+    let levels: Vec<&[u8]> = levels.iter().map(Vec::as_slice).collect();
+    // The screen is 2 wide and 44 pixels across: a box of half size 0.25 spans 11 of them.
+    for (half, near, far) in [(0.25, 1, 0), (20.0, 0, 1)] {
+        let mut row = decal(position(30, 10), Vec3::new(half, half, 0.05), 0.0, [1.0; 4]);
+        row.albedo_texture_index = 1;
+        let texel =
+            collect_from(&device, &queue, &[row], |_| 0.0, &levels)[(10 * WIDTH + 30) as usize];
+        assert!(
+            texel[near] > 250 && texel[far] < 5,
+            "half size {half}: {texel:?}"
+        );
+    }
+}
+
+/// The pass reads this frame's depth: the Hi-Z is the frame before's, and a surface that was sky
+/// then is not to be missed.
+#[test]
+fn the_pass_reads_this_frames_depth() {
+    use helio_core::RenderPass;
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    let camera = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 16,
+        usage: wgpu::BufferUsages::STORAGE,
+        mapped_at_creation: false,
+    });
+    let mut builder = helio_core::graph::ResourceBuilder::new();
+    DecalPass::new(&device, &queue, &camera, WIDTH, HEIGHT).declare_resources(&mut builder);
+    let names: Vec<_> = builder.declarations().iter().map(|d| d.name).collect();
+    assert!(names.contains(&helio_frame_api::depth::DEPTH), "{names:?}");
+    assert!(!names.contains(&helio_frame_api::depth::HIZ), "{names:?}");
 }
 
 /// The kernel's decal walk is bounded by its mask, which holds exactly the
