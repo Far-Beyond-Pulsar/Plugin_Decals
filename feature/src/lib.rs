@@ -95,7 +95,7 @@ impl DecalPass {
             mapped_at_creation: false,
         });
 
-        // BGL collect: camera(0) + globals(1) + decals(2) + Hi-Z mip 0(3) + gbuf(4-7) + temp_out(8-11)
+        // BGL collect: camera(0) + globals(1) + decals(2) + depth(3) + gbuf(4-7) + temp_out(8-11)
         // + the G-buffer's surface tags (12) + the frame's remaps (13: a
         // remapped pixel's content world) + the surface's flags (14)
         let bgl_collect = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -421,7 +421,7 @@ impl RenderPass for DecalPass {
         builder.read(helio_frame_api::gbuffer::GROUP);
         builder.read(helio_frame_api::gbuffer::SURFACE);
         builder.read(helio_frame_api::gbuffer::EXTRA);
-        builder.read(helio_frame_api::depth::HIZ);
+        builder.read(helio_frame_api::depth::DEPTH);
         builder.read(helio_mats::MATERIAL_TEXTURES);
     }
     fn publish<'a>(&self, _: &mut helio_core::ResourceRegistry<'a>) {}
@@ -465,13 +465,6 @@ impl RenderPass for DecalPass {
             self.name(),
         ) {
             Some(g) => g,
-            None => return Ok(()),
-        };
-        let depth_view = match ctx.registry.read::<&wgpu::TextureView>(
-            helio_core::ResourceKey::new(helio_frame_api::depth::HIZ),
-            self.name(),
-        ) {
-            Some(v) => v,
             None => return Ok(()),
         };
         let surface_view = match ctx.registry.read::<&wgpu::TextureView>(
@@ -527,7 +520,7 @@ impl RenderPass for DecalPass {
                     bind_buf(0, ctx.camera),
                     bind_buf(1, &self.globals_buf),
                     bind_buf(2, decals_buf),
-                    bind_tex(3, depth_view),
+                    bind_tex(3, ctx.depth),
                     bind_tex(4, gb.views[0]),
                     bind_tex(5, gb.views[1]),
                     bind_tex(6, gb.views[2]),
@@ -774,7 +767,7 @@ mod tests {
         assert!(output.contains("texelFetch"));
         assert!(
             !output.contains("sampler2DShadow"),
-            "decal depth must lower as an ordinary R32Float texture"
+            "decal depth must lower as an ordinary float texture"
         );
     }
 

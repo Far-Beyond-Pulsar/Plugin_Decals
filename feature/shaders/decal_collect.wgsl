@@ -24,9 +24,9 @@ struct DecalGlobals { decal_count: u32, _pad0: u32, _pad1: u32, _pad2: u32 }
 @group(0) @binding(0) var<storage, read> cameras: array<Camera, 2>;
 @group(0) @binding(1) var<uniform> globals: DecalGlobals;
 @group(0) @binding(2) var<storage, read> decals: array<GpuDecal>;
-// Hi-Z mip 0 is the graph's portable R32Float copy of scene depth. Keeping
-// decal collection on a color texture avoids the unsupported depth-texture
-// textureLoad lowering on WGPU's GL/GLES backend.
+// This frame's depth, after every surface (not the Hi-Z: that is the frame
+// before's). Bound as an unfilterable float, which a depth texture may be: a
+// `texture_depth_2d` has no `textureLoad` on WGPU's GL/GLES backend.
 @group(0) @binding(3) var scene_depth: texture_2d<f32>;
 @group(0) @binding(4) var gbuf_albedo: texture_2d<f32>;
 @group(0) @binding(5) var gbuf_normal: texture_2d<f32>;
@@ -201,8 +201,6 @@ fn cs_main(
     }
     workgroupBarrier();
 
-    if !drawn { return; }
-
     let ea = textureLoad(gbuf_albedo, pxl, 0);
     let en = textureLoad(gbuf_normal, pxl, 0);
     let eo = textureLoad(gbuf_orm, pxl, 0);
@@ -218,7 +216,7 @@ fn cs_main(
         var bits = atomicLoad(&tile_mask[word]);
         if bits != 0u && !asked {
             asked = true;
-            if !takes_decals(pxl) { break; }
+            if !drawn || !takes_decals(pxl) { break; }
         }
         while bits != 0u {
             let row = word * 32u + firstTrailingBit(bits);
@@ -288,6 +286,8 @@ fn cs_main(
         }
     }
 
+    // Written whatever the pixel shows: `decal_apply.wgsl` copies every pixel
+    // back, so one left out would get what an earlier frame left here.
     textureStore(temp_albedo, pxl, ra);
     textureStore(temp_normal, pxl, rn);
     textureStore(temp_orm, pxl, ro);
