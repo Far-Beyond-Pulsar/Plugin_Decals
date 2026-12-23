@@ -9,7 +9,7 @@ struct GpuDecal {
     roughness_texture_index: u32, metalness_texture_index: u32,
     blend_mode: u32, decal_type: u32,
     fade_time: f32, fade_start_delay: f32, age: f32,
-    normal_adapt: u32, _pad0: f32, _pad1: f32,
+    normal_adapt: u32, depth_fade: f32, _pad1: f32,
 }
 
 const BT: u32 = 0u; const BA: u32 = 1u; const BADD: u32 = 2u; const BMUL: u32 = 3u;
@@ -57,6 +57,14 @@ fn fade_opacity(age: f32, delay: f32, time: f32) -> f32 {
     if time <= 0.0 { return 1.0; }
     if age < delay { return 1.0; }
     return clamp(1.0 - (age - delay) / time, 0.0, 1.0);
+}
+
+/// What is left of a decal at depth `z` of its box (-1..1): it fades to nothing
+/// over the last `fade` of the way to an end face. Without a fade, a surface
+/// that crosses the face shows the cut as a line.
+fn depth_opacity(z: f32, fade: f32) -> f32 {
+    if fade <= 0.0 { return 1.0; }
+    return clamp((1.0 - abs(z)) / fade, 0.0, 1.0);
 }
 
 fn blend_over(back: vec4<f32>, front: vec4<f32>) -> vec4<f32> {
@@ -219,7 +227,7 @@ fn cs_main(
 
             // The texture's alpha is the decal's shape mask, so it gates every
             // channel below (including emissive) rather than just albedo.
-            let opa = tint.a * da * decal_albedo.a;
+            let opa = tint.a * da * decal_albedo.a * depth_opacity(dl.z, d.depth_fade);
             if opa <= 0.0 { continue; }
 
             let wn = content_normal;

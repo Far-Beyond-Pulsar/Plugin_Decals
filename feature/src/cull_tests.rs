@@ -344,6 +344,37 @@ fn every_pixel_matches_a_loop_over_every_decal() {
     }
 }
 
+/// A decal with a depth fade is whole in the middle of its box, half gone half
+/// way through the fade and gone at the face; without one it is whole up to the
+/// face.
+#[test]
+fn a_depth_fade_takes_a_decal_out_toward_its_end_faces() {
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    // The near surface (depth 0.5) at `z` of a box that covers all of it.
+    for (z, fade, left) in [
+        (0.0, 0.25, 1.0),
+        (0.7, 0.25, 1.0),
+        (0.875, 0.25, 0.5),
+        (-0.875, 0.25, 0.5),
+        (0.995, 0.25, 0.02),
+        (0.995, 0.0, 1.0),
+    ] {
+        let half = Vec3::new(3.0, 3.0, 0.1);
+        let center = Vec3::new(0.0, 0.0, 0.5 - z * half.z);
+        let mut row = decal(center, half, 0.0, [1.0, 0.0, 0.0, 1.0]);
+        row.depth_fade = fade;
+        let written = collect(&device, &queue, &[row])[(10 * WIDTH + 5) as usize];
+        let want = (BASE[0] + (1.0 - BASE[0]) * left) * 255.0;
+        assert!(
+            (f32::from(written[0]) - want).abs() <= 2.0,
+            "z {z}, fade {fade}: wrote {written:?}, expected red {want}"
+        );
+    }
+}
+
 /// The kernel's decal walk is bounded by its mask, which holds exactly the
 /// most rows the pass accepts: no decal is cut.
 #[test]

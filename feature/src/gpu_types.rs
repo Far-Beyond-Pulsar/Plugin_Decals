@@ -39,7 +39,7 @@ pub enum DecalBlendMode {
 ///     fade_start_delay:   f32,          // seconds before fade begins
 ///     age:                f32,          // updated per frame on CPU or GPU
 ///     normal_adapt:       u32,          // 1 = adapt normal to surface orientation
-///     _pad0:              f32,
+///     depth_fade:         f32,          // share of the half depth it fades over (0 = none)
 ///     _pad1:              f32,
 /// }
 /// ```
@@ -70,6 +70,8 @@ pub struct GpuDecal {
     pub age: f32,
     /// 1 = adapt decal normal perturbation to match the underlying surface normal
     pub normal_adapt: u32,
-    pub _pad0: f32,
+    /// How much of the box's half depth the decal fades over toward its two end
+    /// faces, 0 to 1 (0: opaque up to the faces)
+    pub depth_fade: f32,
     pub _pad1: f32,
 }

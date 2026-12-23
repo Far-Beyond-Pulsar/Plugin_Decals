@@ -63,7 +63,7 @@ fn make_decal(
         fade_start_delay: 0.0,
         age: 0.0,
         normal_adapt: if adapt { 1 } else { 0 },
-        _pad0: 0.0,
+        depth_fade: 0.0,
         _pad1: 0.0,
     }
 }

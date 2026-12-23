@@ -8,7 +8,7 @@ struct GpuDecal {
     roughness_texture_index: u32, metalness_texture_index: u32,
     blend_mode: u32, decal_type: u32,
     fade_time: f32, fade_start_delay: f32, age: f32,
-    normal_adapt: u32, _pad0: f32, _pad1: f32,
+    normal_adapt: u32, depth_fade: f32, _pad1: f32,
 }
 
 struct DecalGlobals { decal_count: u32, _pad0: u32, _pad1: u32, _pad2: u32 }

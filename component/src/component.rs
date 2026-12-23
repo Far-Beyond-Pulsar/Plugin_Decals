@@ -5,6 +5,9 @@
 //! extent in the owner's space before the owner's scale. The decal projects
 //! along the box's local Z: local X and Y span the image, local Z its depth.
 //!
+//! The box ends in a hard cut. `depth_fade` lets the decal fade out toward its
+//! two end faces instead, for boxes that end on or near what is seen.
+//!
 //! An authored decal is permanent: its row's fade time is zero, so it never
 //! disappears on its own. How it disappears is up to scripts, through its
 //! opacity: the `opacity` property (`DecalComponent::get_opacity` /
@@ -74,6 +77,11 @@ pub struct DecalComponent {
     /// 0 invisible, 1 fully applied. Scripts fade a decal out with it.
     #[property(min = 0.0, max = 1.0, step = 0.01, category = "Decal")]
     pub opacity: f32,
+    /// How much of the box's half depth the decal fades over toward its two end
+    /// faces. 0: opaque up to the faces, where a surface that crosses one shows
+    /// a hard line; 0.25: the outer quarter fades to nothing.
+    #[property(min = 0.0, max = 1.0, step = 0.01, category = "Decal")]
+    pub depth_fade: f32,
     /// Image to project (project-relative path); its alpha is the decal's
     /// shape. Empty: the tint alone, over the whole box.
     #[property(category = "Decal")]
@@ -140,6 +148,7 @@ impl Default for DecalComponent {
             size: [1.0, 1.0, 1.0],
             color: [1.0, 1.0, 1.0],
             opacity: 1.0,
+            depth_fade: 0.0,
             albedo_texture: Default::default(),
             blend: DecalBlend::AlphaBlend,
             layers: DecalLayers::Albedo,
@@ -181,7 +190,7 @@ impl DecalComponent {
             fade_start_delay: 0.0,
             age: 0.0,
             normal_adapt: 1,
-            _pad0: 0.0,
+            depth_fade: self.depth_fade.clamp(0.0, 1.0),
             _pad1: 0.0,
         }
     }
@@ -273,12 +282,15 @@ mod tests {
         let mut decal = DecalComponent {
             color: [0.0, 0.0, 1.0],
             opacity: 0.25,
+            depth_fade: 2.0,
             ..Default::default()
         };
         let row = decal.to_row(u32::MAX);
         assert_eq!(row.fade_time, 0.0);
         assert_eq!(row.color, [0.0, 0.0, 1.0, 0.25]);
         assert_eq!(row.albedo_texture_index, u32::MAX);
+        assert_eq!(row.depth_fade, 1.0, "a share of the half depth");
+        assert_eq!(DecalComponent::default().to_row(u32::MAX).depth_fade, 0.0);
         decal.enabled = false;
         assert_eq!(decal.to_row(u32::MAX).color[3], 0.0);
     }
