@@ -19,7 +19,7 @@ const DT_AN: u32 = 0u; const DT_NO: u32 = 1u; const DT_EM: u32 = 2u; const DT_AL
 // Matches GpuMaterial::NO_TEXTURE — decal uses tint only.
 const NO_TEXTURE: u32 = 0xFFFFFFFFu;
 
-struct DecalGlobals { decal_count: u32, _pad0: u32, _pad1: u32, _pad2: u32 }
+struct DecalGlobals { decal_count: u32, frame: u32, _pad0: u32, _pad1: u32 }
 
 @group(0) @binding(0) var<storage, read> cameras: array<Camera, 2>;
 @group(0) @binding(1) var<uniform> globals: DecalGlobals;
@@ -44,6 +44,9 @@ struct DecalGlobals { decal_count: u32, _pad0: u32, _pad1: u32, _pad2: u32 }
 @group(0) @binding(13) var<uniform> view_remaps: array<mat4x4<f32>, 1024>;
 // The surface's flags are its alpha (`gbuffer_surface_texels`).
 @group(0) @binding(14) var gbuf_extra: texture_2d<f32>;
+// Per tile, row by row: 1 where a decal reaches it (`decal_apply.wgsl` copies
+// those back and leaves the others alone).
+@group(0) @binding(15) var<storage, read_write> tiles: array<u32>;
 // Scene-wide bindless texture table, shared with the GBuffer pass. Indexed by
 // GpuDecal::albedo_texture_index, which is a texture slot (TextureId::slot()).
 //!declare scene_texture_table(1, 0)
@@ -123,6 +126,7 @@ var<workgroup> tile_positions: array<vec4<f32>, 256>;
 var<workgroup> tile_lo: vec3<f32>;
 var<workgroup> tile_hi: vec3<f32>;
 var<workgroup> tile_mask: array<atomic<u32>, 512>;
+var<workgroup> tile_reached: atomic<u32>;
 
 /// Whether decal `row`'s box may reach the box `lo`..`hi`: the box's bounds in
 /// decal space against the decal's -1..1 (with a margin for rounding).
@@ -141,6 +145,7 @@ fn decal_reaches(row: u32, lo: vec3<f32>, hi: vec3<f32>) -> bool {
 fn cs_main(
     @builtin(global_invocation_id) id: vec3<u32>,
     @builtin(local_invocation_index) lane: u32,
+    @builtin(workgroup_id) tile: vec3<u32>,
 ) {
     let pxl = vec2<i32>(id.xy);
     let sz = textureDimensions(gbuf_albedo);
@@ -196,11 +201,21 @@ fn cs_main(
         for (var row = lane; row < count; row = row + TILE_PIXELS) {
             if decal_reaches(row, lo, hi) {
                 atomicOr(&tile_mask[row / 32u], 1u << (row % 32u));
+                atomicStore(&tile_reached, 1u);
             }
         }
     }
     workgroupBarrier();
 
+    let reached = atomicLoad(&tile_reached);
+    if lane == 0u {
+        tiles[tile.y * ((u32(sz.x) + 15u) / 16u) + tile.x] = reached;
+    }
+    if reached == 0u { return; }
+
+    // Every pixel under a decal reads the same few textures: they take turns to
+    // say so, or they wait on each other's words.
+    texture_demand_take_turn(id.y * u32(sz.x) + id.x, globals.frame);
     let ea = textureLoad(gbuf_albedo, pxl, 0);
     let en = textureLoad(gbuf_normal, pxl, 0);
     let eo = textureLoad(gbuf_orm, pxl, 0);
@@ -210,7 +225,7 @@ fn cs_main(
     let content_rotation = mat3x3<f32>(to_content[0].xyz, to_content[1].xyz, to_content[2].xyz);
     let content_normal = normalize(content_rotation * en.xyz);
     let words = (count + 31u) / 32u;
-    // Asked once, and only in a tile some decal reaches.
+    // Asked once, by a pixel's first decal.
     var asked = false;
     for (var word = 0u; word < words; word = word + 1u) {
         var bits = atomicLoad(&tile_mask[word]);
@@ -286,8 +301,8 @@ fn cs_main(
         }
     }
 
-    // Written whatever the pixel shows: `decal_apply.wgsl` copies every pixel
-    // back, so one left out would get what an earlier frame left here.
+    // Written whatever the pixel shows: `decal_apply.wgsl` copies every pixel of
+    // the tile back, so one left out would get what an earlier frame left here.
     textureStore(temp_albedo, pxl, ra);
     textureStore(temp_normal, pxl, rn);
     textureStore(temp_orm, pxl, ro);

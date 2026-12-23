@@ -1,21 +1,8 @@
 //!use helio_prelude
-//! Decal apply: reads temp textures, writes final values to GBuffer via storage.
+//! Decal apply: copies the tiles a decal reaches from the temporaries back into the G-buffer.
 
-
-struct GpuDecal {
-    transform: mat4x4<f32>, color: vec4<f32>,
-    albedo_texture_index: u32, normal_texture_index: u32,
-    roughness_texture_index: u32, metalness_texture_index: u32,
-    blend_mode: u32, decal_type: u32,
-    fade_time: f32, fade_start_delay: f32, age: f32,
-    normal_adapt: u32, depth_fade: f32, _pad1: f32,
-}
-
-struct DecalGlobals { decal_count: u32, _pad0: u32, _pad1: u32, _pad2: u32 }
-
-@group(0) @binding(0) var<storage, read> cameras: array<Camera, 2>;
-@group(0) @binding(1) var<uniform> globals: DecalGlobals;
-@group(0) @binding(2) var<storage, read> decals: array<GpuDecal>;
+// Per tile, 1 where a decal reaches it (`decal_collect.wgsl`).
+@group(0) @binding(0) var<storage, read> tiles: array<u32>;
 @group(0) @binding(3) var temp_albedo: texture_2d<f32>;
 @group(0) @binding(4) var temp_normal: texture_2d<f32>;
 @group(0) @binding(5) var temp_orm: texture_2d<f32>;
@@ -27,9 +14,13 @@ struct DecalGlobals { decal_count: u32, _pad0: u32, _pad1: u32, _pad2: u32 }
 @group(0) @binding(10) var gbuf_emissive: texture_storage_2d<rgba16float, write>;
 
 @compute @workgroup_size(16, 16, 1)
-fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
+fn cs_main(
+    @builtin(global_invocation_id) id: vec3<u32>,
+    @builtin(workgroup_id) tile: vec3<u32>,
+) {
     let pxl = vec2<i32>(id.xy);
     let sz = textureDimensions(temp_albedo);
+    if tiles[tile.y * ((u32(sz.x) + 15u) / 16u) + tile.x] == 0u { return; }
     if id.x >= u32(sz.x) || id.y >= u32(sz.y) { return; }
 
     let a = textureLoad(temp_albedo, pxl, 0);
