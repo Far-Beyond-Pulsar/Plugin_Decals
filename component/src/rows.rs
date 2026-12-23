@@ -120,6 +120,11 @@ pub fn render_features() -> helio_feature_api::FeatureSet {
     helio_feature_api::FeatureSet::new().with(helio_pass_decal::DecalFeature)
 }
 
+// The join reads rows of these sizes.
+const _: () = assert!(
+    size_of::<DecalSourceRow>() as u64 == helio_pass_decal::scene_rows::DECAL_SOURCE_ROW_BYTES
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
