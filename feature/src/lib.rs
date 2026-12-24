@@ -29,9 +29,10 @@ pub use settings::{decal_limit, DECAL_SETTINGS};
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct DecalGlobals {
     decal_count: u32,
+    /// Whose turn it is to note the textures it reads (`texture_demand_take_turn`).
+    frame: u32,
     _pad0: u32,
     _pad1: u32,
-    _pad2: u32,
 }
 
 pub struct DecalPass {
@@ -50,6 +51,8 @@ pub struct DecalPass {
     temp_normal: Option<(wgpu::Texture, wgpu::TextureView)>,
     temp_orm: Option<(wgpu::Texture, wgpu::TextureView)>,
     temp_emissive: Option<(wgpu::Texture, wgpu::TextureView)>,
+    /// A word a 16 x 16 tile: whether a decal reaches it.
+    tiles: Option<wgpu::Buffer>,
     last_w: u32,
     last_h: u32,
     /// Cached in `prepare()`, read back in `execute()` -- see `prepare()`'s
@@ -76,7 +79,7 @@ impl DecalPass {
     ) -> Self {
         let material_binding = collect_table_binding(device.features(), device.limits());
         let collect_src = decal_collect_source(material_binding);
-        let collect_mod = helio_core::shader::module(device, "Decal Collect", &collect_src);
+        let collect_mod = helio_core::shader::module_with(device, "Decal Collect", &collect_src, COLLECT_SNIPPETS);
         let apply_mod = helio_core::shader::module(
             device,
             "Decal Apply",
@@ -95,9 +98,9 @@ impl DecalPass {
             mapped_at_creation: false,
         });
 
-        // BGL collect: camera(0) + globals(1) + decals(2) + Hi-Z mip 0(3) + gbuf(4-7) + temp_out(8-11)
+        // BGL collect: camera(0) + globals(1) + decals(2) + depth(3) + gbuf(4-7) + temp_out(8-11)
         // + the G-buffer's surface tags (12) + the frame's remaps (13: a
-        // remapped pixel's content world)
+        // remapped pixel's content world) + the surface's flags (14) + the reached tiles (15)
         let bgl_collect = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Decal Collect BGL"),
             entries: &[
@@ -131,6 +134,8 @@ impl DecalPass {
                 ),
                 bgl_entry_tex(12, wgpu::TextureSampleType::Float { filterable: false }),
                 bgl_entry_buf(13, wgpu::BufferBindingType::Uniform),
+                bgl_entry_tex(14, wgpu::TextureSampleType::Float { filterable: false }),
+                bgl_entry_buf(15, wgpu::BufferBindingType::Storage { read_only: false }),
             ],
         });
         // Bound while nothing publishes remaps; never read then (no pixel is
@@ -159,13 +164,11 @@ impl DecalPass {
             },
         );
 
-        // BGL apply: camera(0) + globals(1) + decals(2) + temp_in(3-6) + gbuf_out(7-10 storage)
+        // BGL apply: reached tiles(0) + temp_in(3-6) + gbuf_out(7-10 storage)
         let bgl_apply = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Decal Apply BGL"),
             entries: &[
                 bgl_entry_buf(0, wgpu::BufferBindingType::Storage { read_only: true }),
-                bgl_entry_buf(1, wgpu::BufferBindingType::Uniform),
-                bgl_entry_buf(2, wgpu::BufferBindingType::Storage { read_only: true }),
                 bgl_entry_tex(3, wgpu::TextureSampleType::Float { filterable: false }),
                 bgl_entry_tex(4, wgpu::TextureSampleType::Float { filterable: false }),
                 bgl_entry_tex(5, wgpu::TextureSampleType::Float { filterable: false }),
@@ -225,6 +228,7 @@ impl DecalPass {
             temp_normal: None,
             temp_orm: None,
             temp_emissive: None,
+            tiles: None,
             last_w: 0,
             last_h: 0,
             decal_count: 0,
@@ -268,10 +272,19 @@ impl DecalPass {
             "DecalTemp_Emissive",
             size,
         ));
+        self.tiles = Some(device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Decal Tiles"),
+            size: u64::from(size.width.div_ceil(TILE)) * u64::from(size.height.div_ceil(TILE)) * 4,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        }));
         self.bg_collect.clear();
         self.bg_apply.clear();
     }
 }
+
+/// The side of a tile, in pixels: both kernels' workgroup.
+const TILE: u32 = 16;
 
 fn make_temp(
     device: &wgpu::Device,
@@ -318,6 +331,11 @@ fn collect_table_binding(
     }
     binding
 }
+
+/// The shared text `decal_collect.wgsl` names (`//!use`) beside the prelude and the texture
+/// table: the surface's flags.
+const COLLECT_SNIPPETS: &[helio_core::shader::ShaderSnippet] =
+    &[helio_frame_api::gbuffer::SURFACE_SNIPPET];
 
 /// Decal collect shader source, resized to this platform's bindless table.
 ///
@@ -414,13 +432,15 @@ impl RenderPass for DecalPass {
         self.temp_normal = None;
         self.temp_orm = None;
         self.temp_emissive = None;
+        self.tiles = None;
         self.last_w = 0;
         self.last_h = 0;
     }
     fn declare_resources(&self, builder: &mut ResourceBuilder) {
         builder.read(helio_frame_api::gbuffer::GROUP);
         builder.read(helio_frame_api::gbuffer::SURFACE);
-        builder.read(helio_frame_api::depth::HIZ);
+        builder.read(helio_frame_api::gbuffer::EXTRA);
+        builder.read(helio_frame_api::depth::DEPTH);
         builder.read(helio_mats::MATERIAL_TEXTURES);
     }
     fn publish<'a>(&self, _: &mut helio_core::ResourceRegistry<'a>) {}
@@ -447,9 +467,9 @@ impl RenderPass for DecalPass {
             0,
             bytemuck::bytes_of(&DecalGlobals {
                 decal_count: self.decal_count,
+                frame: ctx.frame_num as u32,
                 _pad0: 0,
                 _pad1: 0,
-                _pad2: 0,
             }),
         );
         Ok(())
@@ -466,15 +486,15 @@ impl RenderPass for DecalPass {
             Some(g) => g,
             None => return Ok(()),
         };
-        let depth_view = match ctx.registry.read::<&wgpu::TextureView>(
-            helio_core::ResourceKey::new(helio_frame_api::depth::HIZ),
+        let surface_view = match ctx.registry.read::<&wgpu::TextureView>(
+            helio_core::ResourceKey::new(helio_frame_api::gbuffer::SURFACE),
             self.name(),
         ) {
             Some(v) => v,
             None => return Ok(()),
         };
-        let surface_view = match ctx.registry.read::<&wgpu::TextureView>(
-            helio_core::ResourceKey::new(helio_frame_api::gbuffer::SURFACE),
+        let extra_view = match ctx.registry.read::<&wgpu::TextureView>(
+            helio_core::ResourceKey::new(helio_frame_api::gbuffer::EXTRA),
             self.name(),
         ) {
             Some(v) => v,
@@ -508,6 +528,7 @@ impl RenderPass for DecalPass {
         let (_, tn) = self.temp_normal.as_ref().unwrap();
         let (_, to) = self.temp_orm.as_ref().unwrap();
         let (_, te) = self.temp_emissive.as_ref().unwrap();
+        let tiles = self.tiles.as_ref().unwrap();
 
         // Rebuilt whenever anything it binds changes (helio_core::CachedBindGroup).
         self.bg_collect.get_or_create(
@@ -519,7 +540,7 @@ impl RenderPass for DecalPass {
                     bind_buf(0, ctx.camera),
                     bind_buf(1, &self.globals_buf),
                     bind_buf(2, decals_buf),
-                    bind_tex(3, depth_view),
+                    bind_tex(3, ctx.depth),
                     bind_tex(4, gb.views[0]),
                     bind_tex(5, gb.views[1]),
                     bind_tex(6, gb.views[2]),
@@ -530,6 +551,8 @@ impl RenderPass for DecalPass {
                     bind_tex(11, te),
                     bind_tex(12, surface_view),
                     bind_buf(13, remaps),
+                    bind_tex(14, extra_view),
+                    bind_buf(15, tiles),
                 ],
             },
         );
@@ -555,7 +578,7 @@ impl RenderPass for DecalPass {
             cp.set_pipeline(&self.collect_pipeline);
             cp.set_bind_group(0, self.bg_collect.get().unwrap(), &[]);
             cp.set_bind_group(1, self.bg_textures.as_ref().unwrap(), &[]);
-            cp.dispatch_workgroups(ctx.width.div_ceil(16), ctx.height.div_ceil(16), 1);
+            cp.dispatch_workgroups(ctx.width.div_ceil(TILE), ctx.height.div_ceil(TILE), 1);
         }
 
         self.bg_apply.get_or_create(
@@ -564,9 +587,7 @@ impl RenderPass for DecalPass {
                 label: Some("Decal Apply BG"),
                 layout: &self.bgl_apply,
                 entries: &[
-                    bind_buf(0, ctx.camera),
-                    bind_buf(1, &self.globals_buf),
-                    bind_buf(2, decals_buf),
+                    bind_buf(0, tiles),
                     bind_tex(3, ta),
                     bind_tex(4, tn),
                     bind_tex(5, to),
@@ -587,7 +608,7 @@ impl RenderPass for DecalPass {
             });
             cp.set_pipeline(&self.apply_pipeline);
             cp.set_bind_group(0, self.bg_apply.get().unwrap(), &[]);
-            cp.dispatch_workgroups(ctx.width.div_ceil(16), ctx.height.div_ceil(16), 1);
+            cp.dispatch_workgroups(ctx.width.div_ceil(TILE), ctx.height.div_ceil(TILE), 1);
         }
 
         Ok(())
@@ -642,7 +663,10 @@ mod cull_tests;
 mod tests {
     use std::sync::Arc;
 
-    use super::{collect_table_binding, DecalPass, COLLECT_SAMPLED_INPUTS};
+    use super::{
+        collect_table_binding, decal_collect_source, DecalPass, COLLECT_SAMPLED_INPUTS,
+        COLLECT_SNIPPETS,
+    };
     use naga::back::glsl;
 
     /// Where the table takes a binding a texture the collect pass fits its six
@@ -691,13 +715,11 @@ mod tests {
     /// fail at shader-compile time in a browser. Pin the coupling here.
     #[test]
     fn webgpu_fixup_rewrites_every_binding_array_in_the_real_shader() {
-        let inlined = helio_mats::inline_texture_demand(include_str!("../shaders/decal_collect.wgsl"));
-        let src = helio_core::shader::resolve(&inlined);
-        let fixed = helio_mats::MaterialBindingConfig {
+        let source = decal_collect_source(helio_mats::MaterialBindingConfig {
             mode: helio_mats::MaterialBindingMode::Expanded,
             max_textures: helio_mats::MAX_MATERIAL_TEXTURES.min(16),
-        }
-        .lower_scene_texture_table(&src);
+        });
+        let fixed = helio_core::shader::resolve_with(&source, COLLECT_SNIPPETS);
 
         assert!(
             !fixed.contains("binding_array"),
@@ -715,13 +737,11 @@ mod tests {
 
     #[test]
     fn collect_shader_translates_portable_depth_to_gles() {
-        let inlined = helio_mats::inline_texture_demand(include_str!("../shaders/decal_collect.wgsl"));
-        let src = helio_core::shader::resolve(&inlined);
-        let src = helio_mats::MaterialBindingConfig {
+        let source = decal_collect_source(helio_mats::MaterialBindingConfig {
             mode: helio_mats::MaterialBindingMode::Expanded,
             max_textures: 1,
-        }
-        .lower_scene_texture_table(&src);
+        });
+        let src = helio_core::shader::resolve_with(&source, COLLECT_SNIPPETS);
         let module = naga::front::wgsl::parse_str(&src)
             .expect("Decal Collect WGSL must parse after baseline binding expansion");
         let info = naga::valid::Validator::new(
@@ -765,7 +785,7 @@ mod tests {
         assert!(output.contains("texelFetch"));
         assert!(
             !output.contains("sampler2DShadow"),
-            "decal depth must lower as an ordinary R32Float texture"
+            "decal depth must lower as an ordinary float texture"
         );
     }
 

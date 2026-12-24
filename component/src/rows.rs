@@ -29,9 +29,9 @@ pub struct DecalSourceRow {
 }
 
 impl DecalSourceRow {
-    /// The row of `decal` with its albedo texture at `albedo_slot`
-    /// (`u32::MAX`: none).
-    pub fn of(decal: &DecalComponent, albedo_slot: u32) -> Self {
+    /// The row of `decal` with its textures at `albedo_slot` and
+    /// `roughness_slot` (`u32::MAX`: none).
+    pub fn of(decal: &DecalComponent, albedo_slot: u32, roughness_slot: u32) -> Self {
         if !decal.enabled {
             return bytemuck::Zeroable::zeroed();
         }
@@ -39,7 +39,7 @@ impl DecalSourceRow {
         bytemuck::pod_read_unaligned(
             &[
                 bytemuck::bytes_of(&size),
-                bytemuck::bytes_of(&decal.to_row(albedo_slot)),
+                bytemuck::bytes_of(&decal.to_row(albedo_slot, roughness_slot)),
             ]
             .concat(),
         )
@@ -60,10 +60,17 @@ fn decal_dispatch(mirror: &GpuMirrorHandle, row: u32, data: *const (), is_new_in
         mirror,
         "decal",
     );
+    let roughness_slot = helio_component::texture_assets::data_texture_slot(
+        &decal.roughness_image,
+        &decal.roughness_texture,
+        decal.texture_options(),
+        mirror,
+        "decal roughness",
+    );
     pulsar_scenedb::gpu::write_derived_row(
         mirror,
         row,
-        &DecalSourceRow::of(decal, albedo_slot),
+        &DecalSourceRow::of(decal, albedo_slot, roughness_slot),
         is_new_insert,
     );
 }
@@ -86,7 +93,7 @@ pulsar_scenedb::pulsar_reflection::inventory::submit! {
     }
 }
 
-/// Registers how a decal takes in a loaded image (its albedo texture).
+/// Registers how a decal takes in a loaded image (its albedo or roughness).
 pub fn register_texture_binding() {
     pulsar_scenedb::register_binding::<DecalComponent>(
         helio_component::texture_assets::TEXTURE_ASSET_KIND,
@@ -120,6 +127,11 @@ pub fn render_features() -> helio_feature_api::FeatureSet {
     helio_feature_api::FeatureSet::new().with(helio_pass_decal::DecalFeature)
 }
 
+// The join reads rows of these sizes.
+const _: () = assert!(
+    size_of::<DecalSourceRow>() as u64 == helio_pass_decal::scene_rows::DECAL_SOURCE_ROW_BYTES
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,11 +150,11 @@ mod tests {
     fn a_disabled_decal_derives_an_inert_row() {
         let mut decal = DecalComponent::default();
         assert_eq!(
-            DecalSourceRow::of(&decal, u32::MAX).size,
+            DecalSourceRow::of(&decal, u32::MAX, u32::MAX).size,
             [1.0, 1.0, 1.0, 0.0]
         );
         decal.enabled = false;
-        let row = DecalSourceRow::of(&decal, u32::MAX);
+        let row = DecalSourceRow::of(&decal, u32::MAX, u32::MAX);
         assert!(bytemuck::bytes_of(&row).iter().all(|byte| *byte == 0));
     }
 }

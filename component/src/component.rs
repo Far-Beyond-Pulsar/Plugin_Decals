@@ -5,6 +5,9 @@
 //! extent in the owner's space before the owner's scale. The decal projects
 //! along the box's local Z: local X and Y span the image, local Z its depth.
 //!
+//! The box ends in a hard cut. `depth_fade` lets the decal fade out toward its
+//! two end faces instead, for boxes that end on or near what is seen.
+//!
 //! An authored decal is permanent: its row's fade time is zero, so it never
 //! disappears on its own. How it disappears is up to scripts, through its
 //! opacity: the `opacity` property (`DecalComponent::get_opacity` /
@@ -50,6 +53,9 @@ pub enum DecalLayers {
     Emissive,
     /// Colour, emission and roughness.
     All,
+    /// Colour (and normal, from a normal map) and roughness: the decal gives
+    /// the surface its own `roughness`, as wet stains and leaks do.
+    ColorRoughness,
 }
 
 impl Default for DecalLayers {
@@ -74,6 +80,11 @@ pub struct DecalComponent {
     /// 0 invisible, 1 fully applied. Scripts fade a decal out with it.
     #[property(min = 0.0, max = 1.0, step = 0.01, category = "Decal")]
     pub opacity: f32,
+    /// How much of the box's half depth the decal fades over toward its two end
+    /// faces. 0: opaque up to the faces, where a surface that crosses one shows
+    /// a hard line; 0.25: the outer quarter fades to nothing.
+    #[property(min = 0.0, max = 1.0, step = 0.01, category = "Decal")]
+    pub depth_fade: f32,
     /// Image to project (project-relative path); its alpha is the decal's
     /// shape. Empty: the tint alone, over the whole box.
     #[property(category = "Decal")]
@@ -86,6 +97,14 @@ pub struct DecalComponent {
     /// limit of this component's own.
     #[property(min = 0, max = 16384, category = "Decal")]
     pub texture_max_size: i32,
+    /// The roughness the decal gives the surface under it, where `layers`
+    /// writes roughness (`All` or `ColorRoughness`): 0 mirror, 1 matte.
+    #[property(min = 0.0, max = 1.0, step = 0.01, category = "Decal")]
+    pub roughness: f32,
+    /// Image whose green channel scales `roughness` across the decal
+    /// (project-relative path). Empty: `roughness` over the whole decal.
+    #[property(category = "Decal")]
+    pub roughness_texture: helio_component::asset_paths::TexturePath,
     #[property(category = "Decal")]
     pub blend: DecalBlend,
     #[property(category = "Decal")]
@@ -94,6 +113,9 @@ pub struct DecalComponent {
     /// asset, `helio_component::texture_assets`). Never authored.
     #[serde(skip)]
     pub albedo_image: helio_component::texture_assets::BoundTexture,
+    /// The image `roughness_texture` names, as loaded. Never authored.
+    #[serde(skip)]
+    pub roughness_image: helio_component::texture_assets::BoundTexture,
 }
 
 /// The project settings new components of this kind take their texture
@@ -140,21 +162,25 @@ impl Default for DecalComponent {
             size: [1.0, 1.0, 1.0],
             color: [1.0, 1.0, 1.0],
             opacity: 1.0,
+            depth_fade: 0.0,
             albedo_texture: Default::default(),
+            roughness: 0.5,
+            roughness_texture: Default::default(),
             blend: DecalBlend::AlphaBlend,
             layers: DecalLayers::Albedo,
             albedo_image: Default::default(),
+            roughness_image: Default::default(),
         }
     }
 }
 
 impl DecalComponent {
-    /// The decal pass row in the owner's space, with its albedo texture at
-    /// `albedo_slot` (`u32::MAX`: none): every field but the transform,
+    /// The decal pass row in the owner's space, with its textures at
+    /// `albedo_slot` and `roughness_slot` (`u32::MAX`: none): every field but the transform,
     /// which the environment join builds from the owner. Permanent: its fade
     /// time is zero. Opacity is the colour's alpha, zero while disabled.
     #[cfg(feature = "gpu")]
-    pub fn to_row(&self, albedo_slot: u32) -> helio_pass_decal::DecalRow {
+    pub fn to_row(&self, albedo_slot: u32, roughness_slot: u32) -> helio_pass_decal::DecalRow {
         let opacity = if self.enabled {
             self.opacity.clamp(0.0, 1.0)
         } else {
@@ -165,8 +191,8 @@ impl DecalComponent {
             color: [self.color[0], self.color[1], self.color[2], opacity],
             albedo_texture_index: albedo_slot,
             normal_texture_index: u32::MAX,
-            roughness_texture_index: u32::MAX,
-            metalness_texture_index: u32::MAX,
+            roughness_texture_index: roughness_slot,
+            roughness: self.roughness.clamp(0.0, 1.0),
             blend_mode: match self.blend {
                 DecalBlend::AlphaBlend => helio_pass_decal::DecalBlendMode::AlphaBlend,
                 DecalBlend::Additive => helio_pass_decal::DecalBlendMode::Additive,
@@ -176,12 +202,13 @@ impl DecalComponent {
                 DecalLayers::Albedo => helio_pass_decal::DecalType::AlbedoNormal,
                 DecalLayers::Emissive => helio_pass_decal::DecalType::Emissive,
                 DecalLayers::All => helio_pass_decal::DecalType::All,
+                DecalLayers::ColorRoughness => helio_pass_decal::DecalType::AlbedoRoughness,
             } as u32,
             fade_time: 0.0,
             fade_start_delay: 0.0,
             age: 0.0,
             normal_adapt: 1,
-            _pad0: 0.0,
+            depth_fade: self.depth_fade.clamp(0.0, 1.0),
             _pad1: 0.0,
         }
     }
@@ -197,13 +224,15 @@ impl DecalComponent {
 #[world_component]
 impl DecalComponent {}
 
-/// The world counts the image `albedo_texture` names as a reference of the
-/// decal, whatever wrote the value, and binds it when it loads.
+/// The world counts the images `albedo_texture` and `roughness_texture` name
+/// as references of the decal, whatever wrote the value, and binds them when
+/// they load.
 fn collect_decal_handles(value: *const (), out: &mut Vec<pulsar_scenedb::handle_ledger::HandleId>) {
     // SAFETY: SceneDB reaches this only through `DecalComponent`'s own
     // `ComponentId`, with a pointer to a live value.
     let decal = unsafe { &*(value as *const DecalComponent) };
     helio_component::texture_assets::collect_texture(&decal.albedo_texture, out);
+    helio_component::texture_assets::collect_data_texture(&decal.roughness_texture, out);
 }
 
 pulsar_scenedb::pulsar_reflection::inventory::submit! {
@@ -213,13 +242,20 @@ pulsar_scenedb::pulsar_reflection::inventory::submit! {
     }
 }
 
-/// How a decal takes in its loaded (or failed) albedo image.
+/// How a decal takes in a loaded (or failed) image: its albedo's or its
+/// roughness's.
 pub fn bind_decal_texture(decal: &mut DecalComponent, view: &pulsar_scenedb::AssetView) {
     helio_component::texture_assets::bind_texture(
         &mut decal.albedo_image,
         &decal.albedo_texture,
         view,
         "decal",
+    );
+    helio_component::texture_assets::bind_texture(
+        &mut decal.roughness_image,
+        &decal.roughness_texture,
+        view,
+        "decal roughness",
     );
 }
 
@@ -273,14 +309,40 @@ mod tests {
         let mut decal = DecalComponent {
             color: [0.0, 0.0, 1.0],
             opacity: 0.25,
+            depth_fade: 2.0,
             ..Default::default()
         };
-        let row = decal.to_row(u32::MAX);
+        let row = decal.to_row(u32::MAX, u32::MAX);
         assert_eq!(row.fade_time, 0.0);
         assert_eq!(row.color, [0.0, 0.0, 1.0, 0.25]);
         assert_eq!(row.albedo_texture_index, u32::MAX);
+        assert_eq!(row.depth_fade, 1.0, "a share of the half depth");
+        assert_eq!(
+            DecalComponent::default()
+                .to_row(u32::MAX, u32::MAX)
+                .depth_fade,
+            0.0
+        );
         decal.enabled = false;
-        assert_eq!(decal.to_row(u32::MAX).color[3], 0.0);
+        assert_eq!(decal.to_row(u32::MAX, u32::MAX).color[3], 0.0);
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn a_colour_and_roughness_decal_writes_its_roughness() {
+        let decal = DecalComponent {
+            layers: DecalLayers::ColorRoughness,
+            roughness: 1.5,
+            ..Default::default()
+        };
+        let row = decal.to_row(u32::MAX, 7);
+        assert_eq!(
+            row.decal_type,
+            helio_pass_decal::DecalType::AlbedoRoughness as u32
+        );
+        assert_eq!(row.roughness, 1.0);
+        assert_eq!(row.roughness_texture_index, 7);
+        assert_eq!(DecalComponent::default().to_row(0, 0).roughness, 0.5);
     }
 
     #[test]

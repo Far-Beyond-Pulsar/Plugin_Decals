@@ -42,6 +42,14 @@ integration tests (`tests/`) link the root, as a game does.
 - **Its standalone hosts also compose**: `helio-pass-gi` (gi); `helio-light-api, helio-light-host` (lights); `helio-mats` (materials); `helio-mesh-api, helio-mesh-host, helio-pass-forward-lit` (meshes); `helio-pass-sky` (sky) (demos and GPU tests
   draw a whole scene; the plugin itself does not depend on these).
 
+## What takes a decal
+
+A decal paints every surface its box reaches, except an object that says it takes none: `receives_decals`
+(on by default) of a static or skeletal mesh, of an instance set and of a foliage volume. Their rows carry
+`helio_mesh_api::INSTANCE_FLAG_NO_DECALS`, each G-buffer drawer writes it as the surface's
+`SURFACE_FLAG_NO_OVERLAYS`, and `decal_collect.wgsl` leaves such a pixel as it is. Grass and voxel terrain have
+no such choice yet: they take decals.
+
 ## Building and testing
 
 Like [Plugin_Physics](https://github.com/Far-Beyond-Pulsar/Plugin_Physics), this plugin's crates are members

@@ -475,7 +475,7 @@ pub struct DecalComponent {
     #[gpu]
     pub roughness_texture_index: u32,
     #[gpu]
-    pub metalness_texture_index: u32,
+    pub roughness: f32,
     #[gpu]
     pub blend_mode: u32,
     #[gpu]
@@ -489,11 +489,11 @@ pub struct DecalComponent {
     #[gpu]
     pub normal_adapt: u32,
     #[gpu]
-    pub _pad0: f32,
+    pub depth_fade: f32,
     #[gpu]
     pub _pad1: f32,
 }
-same_layout!(DecalComponent, helio_pass_decal::DecalRow, helio_pass_decal::DECALS, "decals"; transform, color, albedo_texture_index, normal_texture_index, roughness_texture_index, metalness_texture_index, blend_mode, decal_type, fade_time, fade_start_delay, age, normal_adapt, _pad0, _pad1);
+same_layout!(DecalComponent, helio_pass_decal::DecalRow, helio_pass_decal::DECALS, "decals"; transform, color, albedo_texture_index, normal_texture_index, roughness_texture_index, roughness, blend_mode, decal_type, fade_time, fade_start_delay, age, normal_adapt, depth_fade, _pad1);
 
 impl From<helio_pass_decal::GpuDecal> for DecalComponent {
     fn from(value: helio_pass_decal::GpuDecal) -> Self {

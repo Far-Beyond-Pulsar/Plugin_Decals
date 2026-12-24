@@ -1,31 +1,34 @@
 enable wgpu_binding_array;
 //!use helio_prelude
+//!use frame_surface
 //!use texture_demand
 //!use scene_texture_table
 
 struct GpuDecal {
     transform: mat4x4<f32>, color: vec4<f32>,
     albedo_texture_index: u32, normal_texture_index: u32,
-    roughness_texture_index: u32, metalness_texture_index: u32,
+    roughness_texture_index: u32, roughness: f32,
     blend_mode: u32, decal_type: u32,
     fade_time: f32, fade_start_delay: f32, age: f32,
-    normal_adapt: u32, _pad0: f32, _pad1: f32,
+    normal_adapt: u32, depth_fade: f32, _pad1: f32,
 }
 
 const BT: u32 = 0u; const BA: u32 = 1u; const BADD: u32 = 2u; const BMUL: u32 = 3u;
 const DT_AN: u32 = 0u; const DT_NO: u32 = 1u; const DT_EM: u32 = 2u; const DT_AL: u32 = 3u;
+// Colour (and normal) and roughness.
+const DT_AR: u32 = 4u;
 
 // Matches GpuMaterial::NO_TEXTURE — decal uses tint only.
 const NO_TEXTURE: u32 = 0xFFFFFFFFu;
 
-struct DecalGlobals { decal_count: u32, _pad0: u32, _pad1: u32, _pad2: u32 }
+struct DecalGlobals { decal_count: u32, frame: u32, _pad0: u32, _pad1: u32 }
 
 @group(0) @binding(0) var<storage, read> cameras: array<Camera, 2>;
 @group(0) @binding(1) var<uniform> globals: DecalGlobals;
 @group(0) @binding(2) var<storage, read> decals: array<GpuDecal>;
-// Hi-Z mip 0 is the graph's portable R32Float copy of scene depth. Keeping
-// decal collection on a color texture avoids the unsupported depth-texture
-// textureLoad lowering on WGPU's GL/GLES backend.
+// This frame's depth, after every surface (not the Hi-Z: that is the frame
+// before's). Bound as an unfilterable float, which a depth texture may be: a
+// `texture_depth_2d` has no `textureLoad` on WGPU's GL/GLES backend.
 @group(0) @binding(3) var scene_depth: texture_2d<f32>;
 @group(0) @binding(4) var gbuf_albedo: texture_2d<f32>;
 @group(0) @binding(5) var gbuf_normal: texture_2d<f32>;
@@ -41,22 +44,46 @@ struct DecalGlobals { decal_count: u32, _pad0: u32, _pad1: u32, _pad2: u32 }
 // `helio_frame_api::lighting::VIEW_REMAPS`: per remap, the drawn space to the
 // content's own world. A uniform: the compute stage binds enough storage.
 @group(0) @binding(13) var<uniform> view_remaps: array<mat4x4<f32>, 1024>;
+// The surface's flags are its alpha (`gbuffer_surface_texels`).
+@group(0) @binding(14) var gbuf_extra: texture_2d<f32>;
+// Per tile, row by row: 1 where a decal reaches it (`decal_apply.wgsl` copies
+// those back and leaves the others alone).
+@group(0) @binding(15) var<storage, read_write> tiles: array<u32>;
 // Scene-wide bindless texture table, shared with the GBuffer pass. Indexed by
 // GpuDecal::albedo_texture_index, which is a texture slot (TextureId::slot()).
 //!declare scene_texture_table(1, 0)
 // The mip each table slot is read at this frame (`texture_demand.wgsl`).
 //!declare texture_demand(1, 0)
 
-// Compute shaders cannot use textureSample (no implicit derivatives), so the
-// decal table is always sampled at mip 0.
-fn sample_decal_texture(texture_index: u32, uv: vec2<f32>) -> vec4<f32> {
-    return scene_texture_sample_level(texture_index, uv, 0.0);
+// A compute stage has no implicit derivatives: `dx` and `dy` are how far the
+// decal's UV moves to the next pixel across and down.
+fn sample_decal_texture(texture_index: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+    return scene_texture_sample_grad(texture_index, uv, dx, dy);
+}
+
+/// The world position at `ndc` (xy) and `depth`.
+fn world_at(ndc: vec2<f32>, depth: f32) -> vec3<f32> {
+    let world = cameras[0].view_proj_inv * vec4<f32>(ndc, depth, 1.0);
+    return world.xyz / world.w;
+}
+
+/// A step in decal space as a step in the decal's UV.
+fn decal_uv_step(transform: mat4x4<f32>, step: vec3<f32>) -> vec2<f32> {
+    return (transform * vec4<f32>(step, 0.0)).xy * vec2<f32>(0.5, -0.5);
 }
 
 fn fade_opacity(age: f32, delay: f32, time: f32) -> f32 {
     if time <= 0.0 { return 1.0; }
     if age < delay { return 1.0; }
     return clamp(1.0 - (age - delay) / time, 0.0, 1.0);
+}
+
+/// What is left of a decal at depth `z` of its box (-1..1): it fades to nothing
+/// over the last `fade` of the way to an end face. Without a fade, a surface
+/// that crosses the face shows the cut as a line.
+fn depth_opacity(z: f32, fade: f32) -> f32 {
+    if fade <= 0.0 { return 1.0; }
+    return clamp((1.0 - abs(z)) / fade, 0.0, 1.0);
 }
 
 fn blend_over(back: vec4<f32>, front: vec4<f32>) -> vec4<f32> {
@@ -71,6 +98,12 @@ fn blend_mul(back: vec4<f32>, front: vec4<f32>) -> vec4<f32> {
 }
 fn blend_nrm(back: vec3<f32>, front: vec3<f32>, a: f32) -> vec3<f32> {
     return normalize(mix(back, front, a));
+}
+
+/// Whether the object the pixel shows takes decals (`SURFACE_FLAG_NO_OVERLAYS`).
+fn takes_decals(pxl: vec2<i32>) -> bool {
+    let flags = u32(round(max(textureLoad(gbuf_extra, pxl, 0).a, 0.0)));
+    return (flags & SURFACE_FLAG_NO_OVERLAYS) == 0u;
 }
 
 /// Rotate a decal tangent-space normal into world space.
@@ -106,6 +139,7 @@ var<workgroup> tile_positions: array<vec4<f32>, 256>;
 var<workgroup> tile_lo: vec3<f32>;
 var<workgroup> tile_hi: vec3<f32>;
 var<workgroup> tile_mask: array<atomic<u32>, 512>;
+var<workgroup> tile_reached: atomic<u32>;
 
 /// Whether decal `row`'s box may reach the box `lo`..`hi`: the box's bounds in
 /// decal space against the decal's -1..1 (with a margin for rounding).
@@ -124,6 +158,7 @@ fn decal_reaches(row: u32, lo: vec3<f32>, hi: vec3<f32>) -> bool {
 fn cs_main(
     @builtin(global_invocation_id) id: vec3<u32>,
     @builtin(local_invocation_index) lane: u32,
+    @builtin(workgroup_id) tile: vec3<u32>,
 ) {
     let pxl = vec2<i32>(id.xy);
     let sz = textureDimensions(gbuf_albedo);
@@ -143,16 +178,25 @@ fn cs_main(
         vec4<f32>(1.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 1.0, 0.0, 0.0),
         vec4<f32>(0.0, 0.0, 1.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0));
     var content_pos = vec3<f32>(0.0);
+    // To the next pixel across and down at the same depth: the least of the
+    // surface a pixel covers, so a decal is never softer than its surface.
+    var step_x = vec3<f32>(0.0);
+    var step_y = vec3<f32>(0.0);
     if drawn {
         let uv_scr = vec2<f32>((f32(pxl.x)+0.5)/f32(sz.x), (f32(pxl.y)+0.5)/f32(sz.y));
-        let ndc = vec4<f32>(uv_scr.x*2.0-1.0, 1.0-uv_scr.y*2.0, depth, 1.0);
-        let world = cameras[0].view_proj_inv * ndc;
-        let world_pos = world.xyz / world.w;
+        let ndc = vec2<f32>(uv_scr.x*2.0-1.0, 1.0-uv_scr.y*2.0);
+        let world_pos = world_at(ndc, depth);
         let remap = gbuffer_remap_of(textureLoad(gbuf_surface, pxl, 0).rg);
         if remap >= 0 {
             to_content = view_remaps[remap];
         }
         content_pos = (to_content * vec4<f32>(world_pos, 1.0)).xyz;
+        // An upscaled view reads finer levels (`UpscaleOptions`).
+        let footprint = exp2(bitcast<f32>(cameras[0].view_info.x));
+        let across = world_at(ndc + vec2<f32>(2.0 / f32(sz.x), 0.0), depth) - world_pos;
+        let down = world_at(ndc - vec2<f32>(0.0, 2.0 / f32(sz.y)), depth) - world_pos;
+        step_x = (to_content * vec4<f32>(across * footprint, 0.0)).xyz;
+        step_y = (to_content * vec4<f32>(down * footprint, 0.0)).xyz;
     }
     tile_positions[lane] = vec4<f32>(content_pos, select(0.0, 1.0, drawn));
     workgroupBarrier();
@@ -179,13 +223,21 @@ fn cs_main(
         for (var row = lane; row < count; row = row + TILE_PIXELS) {
             if decal_reaches(row, lo, hi) {
                 atomicOr(&tile_mask[row / 32u], 1u << (row % 32u));
+                atomicStore(&tile_reached, 1u);
             }
         }
     }
     workgroupBarrier();
 
-    if !drawn { return; }
+    let reached = atomicLoad(&tile_reached);
+    if lane == 0u {
+        tiles[tile.y * ((u32(sz.x) + 15u) / 16u) + tile.x] = reached;
+    }
+    if reached == 0u { return; }
 
+    // Every pixel under a decal reads the same few textures: they take turns to
+    // say so, or they wait on each other's words.
+    texture_demand_take_turn(id.y * u32(sz.x) + id.x, globals.frame);
     let ea = textureLoad(gbuf_albedo, pxl, 0);
     let en = textureLoad(gbuf_normal, pxl, 0);
     let eo = textureLoad(gbuf_orm, pxl, 0);
@@ -195,8 +247,14 @@ fn cs_main(
     let content_rotation = mat3x3<f32>(to_content[0].xyz, to_content[1].xyz, to_content[2].xyz);
     let content_normal = normalize(content_rotation * en.xyz);
     let words = (count + 31u) / 32u;
+    // Asked once, by a pixel's first decal.
+    var asked = false;
     for (var word = 0u; word < words; word = word + 1u) {
         var bits = atomicLoad(&tile_mask[word]);
+        if bits != 0u && !asked {
+            asked = true;
+            if !drawn || !takes_decals(pxl) { break; }
+        }
         while bits != 0u {
             let row = word * 32u + firstTrailingBit(bits);
             bits = bits & (bits - 1u);
@@ -210,16 +268,19 @@ fn cs_main(
             let duv = vec2<f32>(dl.x*0.5+0.5, 0.5-dl.y*0.5);
             let duvc = clamp(duv, vec2<f32>(0.0), vec2<f32>(1.0));
 
+            let duv_dx = decal_uv_step(d.transform, step_x);
+            let duv_dy = decal_uv_step(d.transform, step_y);
+
             let tint = d.color;
 
             var decal_albedo = vec4<f32>(1.0);
             if d.albedo_texture_index != NO_TEXTURE {
-                decal_albedo = sample_decal_texture(d.albedo_texture_index, duvc);
+                decal_albedo = sample_decal_texture(d.albedo_texture_index, duvc, duv_dx, duv_dy);
             }
 
             // The texture's alpha is the decal's shape mask, so it gates every
             // channel below (including emissive) rather than just albedo.
-            let opa = tint.a * da * decal_albedo.a;
+            let opa = tint.a * da * decal_albedo.a * depth_opacity(dl.z, d.depth_fade);
             if opa <= 0.0 { continue; }
 
             let wn = content_normal;
@@ -231,7 +292,7 @@ fn cs_main(
             let has_normal_map = d.normal_texture_index != NO_TEXTURE;
             var fnrm = wn;
             if has_normal_map {
-                let tn = sample_decal_texture(d.normal_texture_index, duvc).xyz * 2.0 - 1.0;
+                let tn = sample_decal_texture(d.normal_texture_index, duvc, duv_dx, duv_dy).xyz * 2.0 - 1.0;
                 // normal_adapt re-anchors the perturbation to the surface the decal
                 // landed on, rather than the decal's own projection frame.
                 fnrm = select(
@@ -241,7 +302,7 @@ fn cs_main(
                 );
             }
 
-            if d.decal_type == DT_AN || d.decal_type == DT_AL {
+            if d.decal_type == DT_AN || d.decal_type == DT_AL || d.decal_type == DT_AR {
                 if d.blend_mode == BT || d.blend_mode == BA { ra = blend_over(ra, dc); }
                 else if d.blend_mode == BADD { ra = blend_add(ra, dc); }
                 else if d.blend_mode == BMUL { ra = blend_mul(ra, dc); }
@@ -259,12 +320,22 @@ fn cs_main(
                 let de = vec4<f32>(tint.rgb, opa);
                 re = select(blend_over(re, de), blend_add(re, de), d.blend_mode == BADD);
             }
-            if d.decal_type == DT_AL && (d.blend_mode == BT || d.blend_mode == BA) {
-                ro = vec4<f32>(mix(ro.r, 1.0, opa), mix(ro.g, 0.5, opa), mix(ro.b, 0.0, opa), ro.a);
+            if (d.decal_type == DT_AL || d.decal_type == DT_AR) && (d.blend_mode == BT || d.blend_mode == BA) {
+                // The decal's own roughness, scaled by its texture's green
+                // channel. A decal that writes roughness is not metal there.
+                var rough = d.roughness;
+                if d.roughness_texture_index != NO_TEXTURE {
+                    rough *= sample_decal_texture(d.roughness_texture_index, duvc, duv_dx, duv_dy).g;
+                }
+                // `All` also clears the occlusion under it.
+                let occlusion = select(ro.r, mix(ro.r, 1.0, opa), d.decal_type == DT_AL);
+                ro = vec4<f32>(occlusion, mix(ro.g, clamp(rough, 0.0, 1.0), opa), mix(ro.b, 0.0, opa), ro.a);
             }
         }
     }
 
+    // Written whatever the pixel shows: `decal_apply.wgsl` copies every pixel of
+    // the tile back, so one left out would get what an earlier frame left here.
     textureStore(temp_albedo, pxl, ra);
     textureStore(temp_normal, pxl, rn);
     textureStore(temp_orm, pxl, ro);

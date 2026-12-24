@@ -10,6 +10,8 @@ pub enum DecalType {
     NormalOnly = 1,
     Emissive = 2,
     All = 3,
+    /// Colour (and normal, from a normal map) and roughness.
+    AlbedoRoughness = 4,
 }
 
 /// GPU decal blend mode.
@@ -32,14 +34,14 @@ pub enum DecalBlendMode {
 ///     albedo_texture_index: u32,        // bindless index, 0xFFFFFFFF = use color only
 ///     normal_texture_index: u32,
 ///     roughness_texture_index: u32,
-///     metalness_texture_index: u32,
+///     roughness:          f32,          // what a decal that writes roughness writes
 ///     blend_mode:         u32,          // DecalBlendMode
 ///     decal_type:         u32,          // DecalType
 ///     fade_time:          f32,          // lifetime (0 = persistent)
 ///     fade_start_delay:   f32,          // seconds before fade begins
 ///     age:                f32,          // updated per frame on CPU or GPU
 ///     normal_adapt:       u32,          // 1 = adapt normal to surface orientation
-///     _pad0:              f32,
+///     depth_fade:         f32,          // share of the half depth it fades over (0 = none)
 ///     _pad1:              f32,
 /// }
 /// ```
@@ -54,10 +56,11 @@ pub struct GpuDecal {
     pub albedo_texture_index: u32,
     /// Bindless texture index for normal map
     pub normal_texture_index: u32,
-    /// Bindless texture index for roughness
+    /// Bindless texture index for roughness (u32::MAX = the value alone)
     pub roughness_texture_index: u32,
-    /// Bindless texture index for metalness
-    pub metalness_texture_index: u32,
+    /// The roughness a decal that writes it gives the surface, 0 to 1; a
+    /// roughness texture's green channel scales it.
+    pub roughness: f32,
     /// DecalBlendMode discriminant
     pub blend_mode: u32,
     /// DecalType discriminant
@@ -70,6 +73,8 @@ pub struct GpuDecal {
     pub age: f32,
     /// 1 = adapt decal normal perturbation to match the underlying surface normal
     pub normal_adapt: u32,
-    pub _pad0: f32,
+    /// How much of the box's half depth the decal fades over toward its two end
+    /// faces, 0 to 1 (0: opaque up to the faces)
+    pub depth_fade: f32,
     pub _pad1: f32,
 }

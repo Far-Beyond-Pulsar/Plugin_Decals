@@ -9,9 +9,9 @@ use helio_scene_join::{placement::*, BufferKey, Placement, RowJoin, RowJoinKeys,
 const DECAL_PLACEMENT: Placement =
     Placement::new("decals", include_str!("rows_decals.wgsl")).from_owner();
 
-/// `DecalSourceRow`: local size vec4, then the `DecalRow` row (32 words)
+/// `DecalSourceRow`: local size vec4, then the `DecalRow` row
 /// with its transform left to the join.
-pub const DECAL_SOURCE_ROW_BYTES: u64 = 36 * 4;
+pub const DECAL_SOURCE_ROW_BYTES: u64 = 16 + size_of::<crate::DecalRow>() as u64;
 
 pub const DECALS_KEY: BufferKey = BufferKey::of("decals");
 
@@ -26,7 +26,7 @@ pub fn scene_rows(device: &wgpu::Device, keys: RowJoinKeys, decals: BufferKey) -
             DECALS_KEY,
             decals,
             DECAL_SOURCE_ROW_BYTES,
-            32,
+            (size_of::<crate::DecalRow>() / 4) as u32,
             GATE_HIDDEN,
         )
         .placed_by(DECAL_PLACEMENT)
