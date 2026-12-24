@@ -9,7 +9,7 @@ pub struct DecalRow {
     pub albedo_texture_index: u32,
     pub normal_texture_index: u32,
     pub roughness_texture_index: u32,
-    pub metalness_texture_index: u32,
+    pub roughness: f32,
     pub blend_mode: u32,
     pub decal_type: u32,
     pub fade_time: f32,

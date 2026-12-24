@@ -5,7 +5,7 @@
 use glam::{Mat4, Quat, Vec3};
 use wgpu::util::DeviceExt;
 
-use super::{bind_buf, bind_tex, build_texture_bind_group, DecalPass, TILE};
+use super::{DecalPass, TILE, bind_buf, bind_tex, build_texture_bind_group};
 use crate::{DecalGlobals, GpuDecal, MAX_DECAL_LIMIT};
 
 // Three tiles by two, the last of each partial.
@@ -41,7 +41,7 @@ fn decal(center: Vec3, half: Vec3, turn: f32, color: [f32; 4]) -> GpuDecal {
         albedo_texture_index: u32::MAX,
         normal_texture_index: u32::MAX,
         roughness_texture_index: u32::MAX,
-        metalness_texture_index: u32::MAX,
+        roughness: 0.5,
         ..bytemuck::Zeroable::zeroed()
     }
 }
@@ -129,6 +129,19 @@ fn collect_from(
     flags: impl Fn(u32) -> f32,
     levels: &[&[u8]],
 ) -> Vec<[u8; 4]> {
+    run(device, queue, decals, flags, levels, false)
+}
+
+/// [`collect_from`], reading back the G-buffer's surface values (occlusion,
+/// roughness, metallic) instead of its albedo where `surface_values`.
+fn run(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    decals: &[GpuDecal],
+    flags: impl Fn(u32) -> f32,
+    levels: &[&[u8]],
+    surface_values: bool,
+) -> Vec<[u8; 4]> {
     let camera = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size: 2 * std::mem::size_of::<helio_core::GpuCameraUniforms>() as u64,
@@ -201,7 +214,7 @@ fn collect_from(
     );
     let orm = texture(
         wgpu::TextureFormat::Rgba8Unorm,
-        sampled | storage,
+        sampled | storage | wgpu::TextureUsages::COPY_SRC,
         &vec![0; pixels * 4],
     );
     let emissive = texture(
@@ -340,8 +353,9 @@ fn collect_from(
         compute.set_bind_group(0, &apply, &[]);
         compute.dispatch_workgroups(WIDTH.div_ceil(TILE), HEIGHT.div_ceil(TILE), 1);
     }
+    let read = if surface_values { &orm } else { &albedo };
     encoder.copy_texture_to_buffer(
-        albedo.as_image_copy(),
+        read.as_image_copy(),
         wgpu::TexelCopyBufferInfo {
             buffer: &readback,
             layout: wgpu::TexelCopyBufferLayout {
@@ -350,7 +364,7 @@ fn collect_from(
                 rows_per_image: None,
             },
         },
-        albedo.size(),
+        read.size(),
     );
     queue.submit([encoder.finish()]);
     readback
@@ -573,4 +587,38 @@ fn the_tile_mask_holds_every_decal_the_pass_accepts() {
         MAX_DECAL_LIMIT / 32
     )));
     assert!(source.contains("min(globals.decal_count, DECAL_MASK_WORDS * 32u)"));
+}
+
+/// A decal writes roughness only as its kind says: its own value, scaled by the
+/// roughness texture's green, with the occlusion under it left alone unless it
+/// is `All`.
+#[test]
+fn a_roughness_decal_writes_its_roughness_and_the_others_do_not() {
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    let kinds = [
+        (crate::DecalType::AlbedoNormal, u32::MAX, [0, 0, 0, 0]),
+        (crate::DecalType::AlbedoRoughness, u32::MAX, [0, 204, 0, 0]),
+        // Every slot holds the texture below: green 128 of 255.
+        (crate::DecalType::AlbedoRoughness, 0, [0, 102, 0, 0]),
+        (crate::DecalType::All, u32::MAX, [255, 204, 0, 0]),
+    ];
+    let half_green: &[&[u8]] = &[&[255, 128, 255, 255]];
+    for (kind, texture, want) in kinds {
+        let mut whole = decal(Vec3::ZERO, Vec3::splat(4.0), 0.0, [1.0, 1.0, 1.0, 1.0]);
+        whole.decal_type = kind as u32;
+        whole.roughness = 0.8;
+        whole.roughness_texture_index = texture;
+        let written = run(&device, &queue, &[whole], |_| 0.0, half_green, true);
+        let x = (0..WIDTH).find(|x| depth(*x) != 0.0).unwrap();
+        let got = written[x as usize];
+        for channel in 0..3 {
+            assert!(
+                got[channel].abs_diff(want[channel]) <= 1,
+                "{kind:?} texture {texture}: wrote {got:?}, expected {want:?}"
+            );
+        }
+    }
 }

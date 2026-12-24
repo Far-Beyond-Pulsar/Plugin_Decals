@@ -10,6 +10,8 @@ pub enum DecalType {
     NormalOnly = 1,
     Emissive = 2,
     All = 3,
+    /// Colour (and normal, from a normal map) and roughness.
+    AlbedoRoughness = 4,
 }
 
 /// GPU decal blend mode.
@@ -32,7 +34,7 @@ pub enum DecalBlendMode {
 ///     albedo_texture_index: u32,        // bindless index, 0xFFFFFFFF = use color only
 ///     normal_texture_index: u32,
 ///     roughness_texture_index: u32,
-///     metalness_texture_index: u32,
+///     roughness:          f32,          // what a decal that writes roughness writes
 ///     blend_mode:         u32,          // DecalBlendMode
 ///     decal_type:         u32,          // DecalType
 ///     fade_time:          f32,          // lifetime (0 = persistent)
@@ -54,10 +56,11 @@ pub struct GpuDecal {
     pub albedo_texture_index: u32,
     /// Bindless texture index for normal map
     pub normal_texture_index: u32,
-    /// Bindless texture index for roughness
+    /// Bindless texture index for roughness (u32::MAX = the value alone)
     pub roughness_texture_index: u32,
-    /// Bindless texture index for metalness
-    pub metalness_texture_index: u32,
+    /// The roughness a decal that writes it gives the surface, 0 to 1; a
+    /// roughness texture's green channel scales it.
+    pub roughness: f32,
     /// DecalBlendMode discriminant
     pub blend_mode: u32,
     /// DecalType discriminant

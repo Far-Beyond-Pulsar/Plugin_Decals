@@ -7,7 +7,7 @@ enable wgpu_binding_array;
 struct GpuDecal {
     transform: mat4x4<f32>, color: vec4<f32>,
     albedo_texture_index: u32, normal_texture_index: u32,
-    roughness_texture_index: u32, metalness_texture_index: u32,
+    roughness_texture_index: u32, roughness: f32,
     blend_mode: u32, decal_type: u32,
     fade_time: f32, fade_start_delay: f32, age: f32,
     normal_adapt: u32, depth_fade: f32, _pad1: f32,
@@ -15,6 +15,8 @@ struct GpuDecal {
 
 const BT: u32 = 0u; const BA: u32 = 1u; const BADD: u32 = 2u; const BMUL: u32 = 3u;
 const DT_AN: u32 = 0u; const DT_NO: u32 = 1u; const DT_EM: u32 = 2u; const DT_AL: u32 = 3u;
+// Colour (and normal) and roughness.
+const DT_AR: u32 = 4u;
 
 // Matches GpuMaterial::NO_TEXTURE — decal uses tint only.
 const NO_TEXTURE: u32 = 0xFFFFFFFFu;
@@ -300,7 +302,7 @@ fn cs_main(
                 );
             }
 
-            if d.decal_type == DT_AN || d.decal_type == DT_AL {
+            if d.decal_type == DT_AN || d.decal_type == DT_AL || d.decal_type == DT_AR {
                 if d.blend_mode == BT || d.blend_mode == BA { ra = blend_over(ra, dc); }
                 else if d.blend_mode == BADD { ra = blend_add(ra, dc); }
                 else if d.blend_mode == BMUL { ra = blend_mul(ra, dc); }
@@ -318,8 +320,16 @@ fn cs_main(
                 let de = vec4<f32>(tint.rgb, opa);
                 re = select(blend_over(re, de), blend_add(re, de), d.blend_mode == BADD);
             }
-            if d.decal_type == DT_AL && (d.blend_mode == BT || d.blend_mode == BA) {
-                ro = vec4<f32>(mix(ro.r, 1.0, opa), mix(ro.g, 0.5, opa), mix(ro.b, 0.0, opa), ro.a);
+            if (d.decal_type == DT_AL || d.decal_type == DT_AR) && (d.blend_mode == BT || d.blend_mode == BA) {
+                // The decal's own roughness, scaled by its texture's green
+                // channel. A decal that writes roughness is not metal there.
+                var rough = d.roughness;
+                if d.roughness_texture_index != NO_TEXTURE {
+                    rough *= sample_decal_texture(d.roughness_texture_index, duvc, duv_dx, duv_dy).g;
+                }
+                // `All` also clears the occlusion under it.
+                let occlusion = select(ro.r, mix(ro.r, 1.0, opa), d.decal_type == DT_AL);
+                ro = vec4<f32>(occlusion, mix(ro.g, clamp(rough, 0.0, 1.0), opa), mix(ro.b, 0.0, opa), ro.a);
             }
         }
     }

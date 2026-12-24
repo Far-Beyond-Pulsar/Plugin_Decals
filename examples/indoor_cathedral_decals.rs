@@ -56,7 +56,7 @@ fn make_decal(
         albedo_texture_index: u32::MAX,
         normal_texture_index: u32::MAX,
         roughness_texture_index: u32::MAX,
-        metalness_texture_index: u32::MAX,
+        roughness: 0.5,
         blend_mode: blend as u32,
         decal_type: dtype as u32,
         fade_time: 0.0,
