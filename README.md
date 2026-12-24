@@ -47,7 +47,7 @@ integration tests (`tests/`) link the root, as a game does.
 A decal paints every surface its box reaches, except an object that says it takes none: `receives_decals`
 (on by default) of a static or skeletal mesh, of an instance set and of a foliage volume. Their rows carry
 `helio_mesh_api::INSTANCE_FLAG_NO_DECALS`, each G-buffer drawer writes it as the surface's
-`SURFACE_FLAG_NO_DECALS`, and `decal_collect.wgsl` leaves such a pixel as it is. Grass and voxel terrain have
+`SURFACE_FLAG_NO_OVERLAYS`, and `decal_collect.wgsl` leaves such a pixel as it is. Grass and voxel terrain have
 no such choice yet: they take decals.
 
 ## Building and testing
