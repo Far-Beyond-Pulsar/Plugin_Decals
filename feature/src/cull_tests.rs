@@ -183,6 +183,7 @@ fn run(
             format,
             usage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         };
         device.create_texture_with_data(
             queue,
@@ -307,6 +308,7 @@ fn run(
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: sampled,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             &levels.concat(),

@@ -171,6 +171,7 @@ fn the_decal_pass_joins_with_its_first_row() {
             format: config.surface_format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
         .create_view(&Default::default());
     let frames = |renderer: &mut helio::Renderer, scene: &mut pulsar_scenedb::SceneDb, count| {
