@@ -308,6 +308,7 @@ fn run(
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: sampled,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             &levels.concat(),
