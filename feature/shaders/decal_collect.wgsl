@@ -100,10 +100,10 @@ fn blend_nrm(back: vec3<f32>, front: vec3<f32>, a: f32) -> vec3<f32> {
     return normalize(mix(back, front, a));
 }
 
-/// Whether the object the pixel shows takes decals (`SURFACE_FLAG_NO_DECALS`).
+/// Whether the object the pixel shows takes decals (`SURFACE_FLAG_NO_OVERLAYS`).
 fn takes_decals(pxl: vec2<i32>) -> bool {
     let flags = u32(round(max(textureLoad(gbuf_extra, pxl, 0).a, 0.0)));
-    return (flags & SURFACE_FLAG_NO_DECALS) == 0u;
+    return (flags & SURFACE_FLAG_NO_OVERLAYS) == 0u;
 }
 
 /// Rotate a decal tangent-space normal into world space.
