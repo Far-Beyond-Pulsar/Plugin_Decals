@@ -572,11 +572,10 @@ fn the_pass_reads_this_frames_depth() {
         usage: wgpu::BufferUsages::STORAGE,
         mapped_at_creation: false,
     });
-    let mut builder = helio_core::graph::ResourceBuilder::new();
-    DecalPass::new(&device, &queue, &camera, WIDTH, HEIGHT).declare_resources(&mut builder);
-    let names: Vec<_> = builder.declarations().iter().map(|d| d.name).collect();
-    assert!(names.contains(&helio_frame_api::depth::DEPTH), "{names:?}");
-    assert!(!names.contains(&helio_frame_api::depth::HIZ), "{names:?}");
+    let pass = DecalPass::new(&device, &queue, &camera, WIDTH, HEIGHT);
+    let columns: Vec<_> = pass.ports().iter().map(|p| p.column).collect();
+    assert!(columns.contains(&helio_frame_api::depth::DEPTH.name), "{columns:?}");
+    assert!(!columns.contains(&helio_frame_api::depth::HIZ.name), "{columns:?}");
 }
 
 /// The kernel's decal walk is bounded by its mask, which holds exactly the

@@ -36,6 +36,7 @@ impl Feature for DecalFeature {
                     Ok(())
                 },
             )
+            .with_ports::<crate::DecalPorts>()
             .drawer(Phase::GBuffer, 100),
         );
     }

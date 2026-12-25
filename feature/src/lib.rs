@@ -3,9 +3,9 @@ pub mod scene_rows;
 
 pub use feature::DecalFeature;
 
-use helio_core::graph::ResourceBuilder;
-use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
-use pulsar_scenedb::gpu::BufferKey;
+use helio_core::graph::ports::{Access, Buffer, Io, Opt, Port, PortDecl, Ports, Texture, Value};
+use helio_core::{PassContext, PortReads, PrepareContext, RenderPass, Result as HelioResult};
+use helio_frame_api::{gbuffer, lighting};
 
 pub mod components;
 pub mod gpu_types;
@@ -35,7 +35,50 @@ struct DecalGlobals {
     _pad1: u32,
 }
 
+/// What the pass reads and draws into.
+#[derive(Clone, Copy)]
+pub(crate) struct DecalPorts {
+    albedo: Port<Texture>,
+    normal: Port<Texture>,
+    orm: Port<Texture>,
+    emissive: Port<Texture>,
+    /// The G-buffer's surface tags (which pixels were drawn through a remap).
+    surface: Port<Texture>,
+    /// The surface's flags.
+    extra: Port<Texture>,
+    depth: Port<Texture>,
+    /// The materials' texture table (a decal's textures are in it). Without
+    /// materials no decal has a texture to draw and the pass is off.
+    materials: Port<Value<helio_mats::MaterialTable>>,
+    /// The frame's remaps (a portal chain's content): decals paint each pixel
+    /// in the world it shows. Absent: nothing is tagged.
+    remaps: Opt<Buffer>,
+    decals: Port<Buffer>,
+}
+
+impl Ports for DecalPorts {
+    fn declare(io: &mut Io) -> Self {
+        let target = |io: &mut Io, c: helio_core::graph::ports::Contract<Texture>| {
+            io.modify(c.name, c, Access::StorageReadWrite)
+        };
+        Self {
+            albedo: target(io, gbuffer::ALBEDO),
+            normal: target(io, gbuffer::NORMAL),
+            orm: target(io, gbuffer::ORM),
+            emissive: target(io, gbuffer::EMISSIVE),
+            surface: io.read(gbuffer::SURFACE.name, gbuffer::SURFACE),
+            extra: io.read(gbuffer::EXTRA.name, gbuffer::EXTRA),
+            depth: io.read("depth", gbuffer::DEPTH),
+            materials: io.read("material_textures", helio_mats::MATERIAL_TABLE),
+            remaps: io.maybe("view_remaps", lighting::VIEW_REMAPS),
+            decals: io.scene(DECALS),
+        }
+    }
+}
+
 pub struct DecalPass {
+    decls: Vec<PortDecl>,
+    io: DecalPorts,
     material_binding: helio_mats::MaterialBindingConfig,
     collect_pipeline: wgpu::ComputePipeline,
     apply_pipeline: wgpu::ComputePipeline,
@@ -58,11 +101,8 @@ pub struct DecalPass {
     /// Cached in `prepare()`, read back in `execute()` -- see `prepare()`'s
     /// doc for why this isn't just `ctx.scene.decal_count`.
     decal_count: u32,
-    /// Bound in place of `"decals"` when no `DecalRow` has ever been
-    /// inserted -- SceneDB is the only decal source this pass reads.
-    /// `decal_count` is 0 whenever this is bound, so it's never dereferenced.
-    fallback_decals: wgpu::Buffer,
-    /// Bound for the remaps while nothing publishes them.
+    /// Bound for the remaps while nothing publishes them: the graph's blank is
+    /// smaller than the shader's uniform array.
     no_remaps: wgpu::Buffer,
 }
 
@@ -85,12 +125,6 @@ impl DecalPass {
             "Decal Apply",
             helio_core::include_wgsl!("../shaders/decal_apply.wgsl"),
         );
-        let fallback_decals = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Decal Fallback Decals"),
-            size: std::mem::size_of::<crate::GpuDecal>() as u64,
-            usage: wgpu::BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
         let globals_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("DecalGlobals"),
             size: 16,
@@ -212,7 +246,10 @@ impl DecalPass {
             },
         );
 
+        let (decls, io) = DecalPorts::declared(Vec::new());
         Self {
+            decls,
+            io,
             material_binding,
             collect_pipeline,
             apply_pipeline,
@@ -232,7 +269,6 @@ impl DecalPass {
             last_w: 0,
             last_h: 0,
             decal_count: 0,
-            fallback_decals,
             no_remaps,
         }
     }
@@ -411,8 +447,8 @@ fn bgl_entry_tex_storage(
 }
 
 impl RenderPass for DecalPass {
-    fn scene_buffers(&self) -> &'static [&'static str] {
-        &["decals"]
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
 
     fn name(&self) -> &'static str {
@@ -423,7 +459,7 @@ impl RenderPass for DecalPass {
     /// up front, so the buffer's presence alone would run both full-screen
     /// passes over empty rows, which only copy the G-buffer unchanged.
     fn is_member(&mut self, scene: &mut helio_core::SceneContent<'_>) -> bool {
-        scene.holds_rows("decals")
+        scene.holds_rows(DECALS.name())
     }
 
     fn on_leave(&mut self, _device: &wgpu::Device) {
@@ -436,29 +472,12 @@ impl RenderPass for DecalPass {
         self.last_w = 0;
         self.last_h = 0;
     }
-    fn declare_resources(&self, builder: &mut ResourceBuilder) {
-        builder.read(helio_frame_api::gbuffer::GROUP);
-        builder.read(helio_frame_api::gbuffer::SURFACE);
-        builder.read(helio_frame_api::gbuffer::EXTRA);
-        builder.read(helio_frame_api::depth::DEPTH);
-        builder.read(helio_mats::MATERIAL_TEXTURES);
-    }
-    fn publish<'a>(&self, _: &mut helio_core::ResourceRegistry<'a>) {}
-    fn render_pass_descriptor<'a>(
-        &'a self,
-        _: &'a wgpu::TextureView,
-        _: &'a wgpu::TextureView,
-        _: &'a helio_core::ResourceRegistry<'a>,
-    ) -> Option<wgpu::RenderPassDescriptor<'a>> {
-        None
-    }
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
-        // SceneDB is the only decal source: `"decals"` is the join's packed
-        // rows, resolved from the mirror by key every frame, as many as the
-        // project's limit. 0 when no `DecalRow` has ever been inserted; there
-        // is no Helio-owned decal buffer to fall back to. The graph runs the
-        // pass only while some row is live (`is_member`).
-        self.decal_count = ctx.scene_buffers.get(BufferKey::of("decals")).map_or(0, |decals| {
+        // SceneDB is the only decal source: the `decals` column is the join's
+        // packed rows, as many as the project's limit; 0 when no `DecalRow`
+        // has ever been inserted. The graph runs the pass only while some row
+        // is live (`is_member`).
+        self.decal_count = ctx.rows(self.io.decals).map_or(0, |decals| {
             let rows = decals.buffer.size() / std::mem::size_of::<GpuDecal>() as u64;
             rows.min(u64::from(MAX_DECAL_LIMIT)) as u32
         });
@@ -479,51 +498,22 @@ impl RenderPass for DecalPass {
         if self.decal_count == 0 {
             return Ok(());
         }
-        let gb = match ctx.registry.read::<helio_core::ViewGroup<'_, 4>>(
-            helio_core::ResourceKey::new(helio_frame_api::gbuffer::GROUP),
-            self.name(),
-        ) {
-            Some(g) => g,
-            None => return Ok(()),
-        };
-        let surface_view = match ctx.registry.read::<&wgpu::TextureView>(
-            helio_core::ResourceKey::new(helio_frame_api::gbuffer::SURFACE),
-            self.name(),
-        ) {
-            Some(v) => v,
-            None => return Ok(()),
-        };
-        let extra_view = match ctx.registry.read::<&wgpu::TextureView>(
-            helio_core::ResourceKey::new(helio_frame_api::gbuffer::EXTRA),
-            self.name(),
-        ) {
-            Some(v) => v,
-            None => return Ok(()),
-        };
-        // The materials' texture table (a decal's textures are in it),
-        // published every frame by the materials plugin; without it no
-        // decal has a texture to draw.
-        let material_textures = match ctx
-            .registry
-            .get::<helio_mats::MaterialTextureBindings<'_>>(helio_mats::material_textures())
-        {
-            Some(m) => m,
-            None => return Ok(()),
-        };
+        let table = ctx.value(self.io.materials);
+        let table_views = table.view_refs();
+        let material_textures = table.bindings(&table_views);
+        let depth = ctx.view(self.io.depth);
+        let gb = [
+            ctx.view(self.io.albedo),
+            ctx.view(self.io.normal),
+            ctx.view(self.io.orm),
+            ctx.view(self.io.emissive),
+        ];
+        let surface_view = ctx.view(self.io.surface);
+        let extra_view = ctx.view(self.io.extra);
+        let remaps = ctx.try_buffer(self.io.remaps);
+        let decals_buf = ctx.buffer(self.io.decals);
         self.ensure_temp(ctx.width, ctx.height, ctx.device);
-        // Which pixels were drawn through a remap (a portal chain's content),
-        // and the remaps: decals paint each pixel in the world it shows.
-        let remaps = ctx
-            .registry
-            .get::<&wgpu::Buffer>(helio_core::ResourceKey::new(
-                helio_frame_api::lighting::VIEW_REMAPS,
-            ))
-            .unwrap_or(&self.no_remaps);
-        let decals_buf = ctx
-            .scene_buffers
-            .get(BufferKey::of("decals"))
-            .map(|handle| &handle.buffer)
-            .unwrap_or(&self.fallback_decals);
+        let remaps = remaps.as_ref().unwrap_or(&self.no_remaps);
         let (_, ta) = self.temp_albedo.as_ref().unwrap();
         let (_, tn) = self.temp_normal.as_ref().unwrap();
         let (_, to) = self.temp_orm.as_ref().unwrap();
@@ -539,19 +529,19 @@ impl RenderPass for DecalPass {
                 entries: &[
                     bind_buf(0, ctx.camera),
                     bind_buf(1, &self.globals_buf),
-                    bind_buf(2, decals_buf),
-                    bind_tex(3, ctx.depth),
-                    bind_tex(4, gb.views[0]),
-                    bind_tex(5, gb.views[1]),
-                    bind_tex(6, gb.views[2]),
-                    bind_tex(7, gb.views[3]),
+                    bind_buf(2, &decals_buf),
+                    bind_tex(3, &depth),
+                    bind_tex(4, &gb[0]),
+                    bind_tex(5, &gb[1]),
+                    bind_tex(6, &gb[2]),
+                    bind_tex(7, &gb[3]),
                     bind_tex(8, ta),
                     bind_tex(9, tn),
                     bind_tex(10, to),
                     bind_tex(11, te),
-                    bind_tex(12, surface_view),
+                    bind_tex(12, &surface_view),
                     bind_buf(13, remaps),
-                    bind_tex(14, extra_view),
+                    bind_tex(14, &extra_view),
                     bind_buf(15, tiles),
                 ],
             },
@@ -592,10 +582,10 @@ impl RenderPass for DecalPass {
                     bind_tex(4, tn),
                     bind_tex(5, to),
                     bind_tex(6, te),
-                    bind_tex(7, gb.views[0]),
-                    bind_tex(8, gb.views[1]),
-                    bind_tex(9, gb.views[2]),
-                    bind_tex(10, gb.views[3]),
+                    bind_tex(7, &gb[0]),
+                    bind_tex(8, &gb[1]),
+                    bind_tex(9, &gb[2]),
+                    bind_tex(10, &gb[3]),
                 ],
             },
         );
@@ -612,10 +602,6 @@ impl RenderPass for DecalPass {
         }
 
         Ok(())
-    }
-
-    fn writes(&self) -> &'static [&'static str] {
-        &[helio_frame_api::gbuffer::GROUP]
     }
 }
 
