@@ -201,7 +201,9 @@ fn a_disabled_plugin_has_no_nodes_and_a_graph_naming_one_says_so() {
     pulsar_plugins::deactivate();
     let with_plugin = registry();
     let mut asset = asset_of(&with_plugin);
-    asset.nodes.push(NodeInstance::new("extra", "helio.pass.decal"));
+    asset
+        .nodes
+        .push(NodeInstance::new("extra", "helio.pass.decal"));
 
     pulsar_plugins::activate(&pulsar_plugins::resolve(
         pulsar_plugins::installed(),

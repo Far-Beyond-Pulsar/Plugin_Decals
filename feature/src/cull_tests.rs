@@ -5,7 +5,7 @@
 use glam::{Mat4, Quat, Vec3};
 use wgpu::util::DeviceExt;
 
-use super::{DecalPass, TILE, bind_buf, bind_tex, build_texture_bind_group};
+use super::{bind_buf, bind_tex, build_texture_bind_group, DecalPass, TILE};
 use crate::{DecalGlobals, GpuDecal, MAX_DECAL_LIMIT};
 
 // Three tiles by two, the last of each partial.
@@ -574,8 +574,14 @@ fn the_pass_reads_this_frames_depth() {
     });
     let pass = DecalPass::new(&device, &queue, &camera, WIDTH, HEIGHT);
     let columns: Vec<_> = pass.ports().iter().map(|p| p.column).collect();
-    assert!(columns.contains(&helio_frame_api::depth::DEPTH.name), "{columns:?}");
-    assert!(!columns.contains(&helio_frame_api::depth::HIZ.name), "{columns:?}");
+    assert!(
+        columns.contains(&helio_frame_api::depth::DEPTH.name),
+        "{columns:?}"
+    );
+    assert!(
+        !columns.contains(&helio_frame_api::depth::HIZ.name),
+        "{columns:?}"
+    );
 }
 
 /// The kernel's decal walk is bounded by its mask, which holds exactly the
