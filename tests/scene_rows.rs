@@ -8,7 +8,9 @@ use std::sync::Arc;
 // The plugin as a game links it: its root, with every registration.
 use decals_plugin as _;
 
-use engine_backend::scene::{SceneWorldExt, SpawnObject, Transform, TransformValue, Visibility, attachments};
+use engine_backend::scene::{
+    SceneWorldExt, SpawnObject, Transform, TransformValue, Visibility, attachments,
+};
 use helio_core::ENTITY_GENERATIONS_KEY;
 use helio_scene_join::{
     BufferHandle, BufferKey, SceneBufferProjection, SceneDerivation, SceneDerivationContext,
@@ -204,8 +206,8 @@ fn decals_are_placed_in_their_owners_box() {
 #[test]
 fn the_projects_decal_limit_sizes_the_pass_rows() {
     use decals_component::DecalComponent;
-    use engine_state::settings::{global_config, NS_PROJECT};
-    use helio_pass_decal::{DecalRow, DEFAULT_DECALS};
+    use engine_state::settings::{NS_PROJECT, global_config};
+    use helio_pass_decal::{DEFAULT_DECALS, DecalRow};
     let Some((device, queue)) = device() else {
         eprintln!("skipping: no GPU adapter available");
         return;
@@ -260,7 +262,7 @@ struct RestoreLimit;
 
 impl Drop for RestoreLimit {
     fn drop(&mut self) {
-        use engine_state::settings::{global_config, NS_PROJECT};
+        use engine_state::settings::{NS_PROJECT, global_config};
         if let Some(handle) = global_config().owner_handle(NS_PROJECT, "decals") {
             let _ = handle.set("max_decals", "64".to_string());
         }

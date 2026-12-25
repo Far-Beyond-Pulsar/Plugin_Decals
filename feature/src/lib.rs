@@ -119,7 +119,12 @@ impl DecalPass {
     ) -> Self {
         let material_binding = collect_table_binding(device.features(), device.limits());
         let collect_src = decal_collect_source(material_binding);
-        let collect_mod = helio_core::shader::module_with(device, "Decal Collect", &collect_src, COLLECT_SNIPPETS);
+        let collect_mod = helio_core::shader::module_with(
+            device,
+            "Decal Collect",
+            &collect_src,
+            COLLECT_SNIPPETS,
+        );
         let apply_mod = helio_core::shader::module(
             device,
             "Decal Apply",
@@ -358,7 +363,8 @@ fn collect_table_binding(
     features: wgpu::Features,
     limits: wgpu::Limits,
 ) -> helio_mats::MaterialBindingConfig {
-    let mut binding = helio_mats::MaterialBindingConfig::from_capabilities(features, limits.clone());
+    let mut binding =
+        helio_mats::MaterialBindingConfig::from_capabilities(features, limits.clone());
     if !binding.uses_binding_arrays() {
         let room = (limits.max_sampled_textures_per_shader_stage as usize)
             .saturating_sub(COLLECT_SAMPLED_INPUTS)
@@ -618,9 +624,18 @@ fn build_texture_bind_group(
     let views = if material_binding.uses_binding_arrays() {
         textures.texture_views
     } else {
-        &textures.texture_views[..material_binding.max_textures.min(textures.texture_views.len())]
+        &textures.texture_views[..material_binding
+            .max_textures
+            .min(textures.texture_views.len())]
     };
-    material_binding.append_bind_group_entries(&mut entries, 0, views, textures.sampler, textures.entries, textures.graph_textures);
+    material_binding.append_bind_group_entries(
+        &mut entries,
+        0,
+        views,
+        textures.sampler,
+        textures.entries,
+        textures.graph_textures,
+    );
     material_binding.append_demand_bind_group_entry(&mut entries, 0, textures.demand);
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Decal Textures BG"),
