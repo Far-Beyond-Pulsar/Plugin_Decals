@@ -85,6 +85,15 @@ pub struct DecalComponent {
     /// a hard line; 0.25: the outer quarter fades to nothing.
     #[property(min = 0.0, max = 1.0, step = 0.01, category = "Decal")]
     pub depth_fade: f32,
+    /// Which decal lies on top where decals overlap: the higher order. Equal
+    /// orders keep the order they are drawn in. Held within -128 to 127.
+    #[property(min = -128, max = 127, category = "Decal")]
+    pub sort_order: i32,
+    /// The size on screen under which the decal is left out: the diameter of
+    /// its box's bounding sphere as a share of the view's height. It fades in
+    /// from there to twice the value. 0: never left out.
+    #[property(min = 0.0, max = 1.0, step = 0.001, category = "Decal")]
+    pub fade_screen_size: f32,
     /// Image to project (project-relative path); its alpha is the decal's
     /// shape. Empty: the tint alone, over the whole box.
     #[property(category = "Decal")]
@@ -163,6 +172,8 @@ impl Default for DecalComponent {
             color: [1.0, 1.0, 1.0],
             opacity: 1.0,
             depth_fade: 0.0,
+            sort_order: 0,
+            fade_screen_size: 0.0,
             albedo_texture: Default::default(),
             roughness: 0.5,
             roughness_texture: Default::default(),
@@ -209,7 +220,7 @@ impl DecalComponent {
             age: 0.0,
             normal_adapt: 1,
             depth_fade: self.depth_fade.clamp(0.0, 1.0),
-            _pad1: 0.0,
+            order_limit: helio_pass_decal::order_limit(self.sort_order, self.fade_screen_size),
         }
     }
 

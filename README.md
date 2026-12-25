@@ -50,6 +50,14 @@ A decal paints every surface its box reaches, except an object that says it take
 `SURFACE_FLAG_NO_OVERLAYS`, and `decal_collect.wgsl` leaves such a pixel as it is. Grass and voxel terrain have
 no such choice yet: they take decals.
 
+## Overlaps and small decals
+
+Where decals overlap, the one with the higher `sort_order` (-128 to 127, default 0) lies on top; equal orders
+keep row order. The rows are put in that order by a
+counting sort on the GPU each frame, before the tiles are filled (`cs_sort_*` in `decal_collect.wgsl`; new, not
+yet verified by a run). A decal with a `fade_screen_size` above 0 is left out while the diameter of its box's bounding
+sphere spans less than that share of the view's height, and fades in up to twice it (default 0: never left out).
+
 ## Building and testing
 
 Like [Plugin_Physics](https://github.com/Far-Beyond-Pulsar/Plugin_Physics), this plugin's crates are members

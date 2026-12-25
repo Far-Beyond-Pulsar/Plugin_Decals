@@ -83,12 +83,15 @@ fn scatter(rows: u32) -> Vec<GpuDecal> {
     decals
 }
 
-/// The albedo every decal in row order leaves at a pixel, and how close the
-/// pixel came to a decal's edge (rounding decides there).
+/// The albedo every decal leaves at a pixel, blended by sort order and then
+/// row, and how close the pixel came to a decal's edge (rounding decides there).
 fn expected(decals: &[GpuDecal], x: u32, y: u32) -> ([f32; 3], f32) {
     let mut albedo = BASE;
     let mut margin = f32::MAX;
-    for d in decals.iter().filter(|d| d.color[3] > 0.0) {
+    let mut ordered: Vec<&GpuDecal> = decals.iter().filter(|d| d.color[3] > 0.0).collect();
+    // Stable: equal orders keep row order.
+    ordered.sort_by_key(|d| d.order_limit as u16 as i16);
+    for d in ordered {
         let local = Mat4::from_cols_array(&d.transform).transform_point3(position(x, y));
         let outside = local.abs().max_element() - 1.0;
         margin = margin.min(outside.abs());
@@ -129,11 +132,25 @@ fn collect_from(
     flags: impl Fn(u32) -> f32,
     levels: &[&[u8]],
 ) -> Vec<[u8; 4]> {
-    run(device, queue, decals, flags, levels, false)
+    collect_seen(device, queue, decals, flags, levels, None)
+}
+
+/// [`collect_from`] through a perspective view: its eye and the vertical scale
+/// of its projection. Positions stay what [`position`] says.
+fn collect_seen(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    decals: &[GpuDecal],
+    flags: impl Fn(u32) -> f32,
+    levels: &[&[u8]],
+    seen: Option<(Vec3, f32)>,
+) -> Vec<[u8; 4]> {
+    run(device, queue, decals, flags, levels, false, seen)
 }
 
 /// [`collect_from`], reading back the G-buffer's surface values (occlusion,
-/// roughness, metallic) instead of its albedo where `surface_values`.
+/// roughness, metallic) instead of its albedo where `surface_values`, seen
+/// through `seen` where it is given ([`collect_seen`]).
 fn run(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -141,6 +158,7 @@ fn run(
     flags: impl Fn(u32) -> f32,
     levels: &[&[u8]],
     surface_values: bool,
+    seen: Option<(Vec3, f32)>,
 ) -> Vec<[u8; 4]> {
     let camera = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
@@ -150,6 +168,10 @@ fn run(
     });
     let mut view: helio_core::GpuCameraUniforms = bytemuck::Zeroable::zeroed();
     view.inv_view_proj = Mat4::IDENTITY.to_cols_array();
+    if let Some((eye, scale)) = seen {
+        view.position_near = [eye.x, eye.y, eye.z, 0.1];
+        view.proj[5] = scale;
+    }
     queue.write_buffer(&camera, 0, bytemuck::bytes_of(&view));
 
     let pass = DecalPass::new(device, queue, &camera, WIDTH, HEIGHT);
@@ -249,7 +271,7 @@ fn run(
     let output_views = stale.each_ref().map(|t| t.create_view(&Default::default()));
     let tiles = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
-        size: u64::from(WIDTH.div_ceil(TILE) * HEIGHT.div_ceil(TILE)) * 4,
+        size: super::tiles_bytes(WIDTH, HEIGHT),
         usage: wgpu::BufferUsages::STORAGE,
         mapped_at_creation: false,
     });
@@ -274,6 +296,16 @@ fn run(
             bind_buf(13, &pass.no_remaps),
             bind_tex(14, &inputs[6]),
             bind_buf(15, &tiles),
+        ],
+    });
+    let sort = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pass.bgl_sort,
+        entries: &[
+            bind_buf(1, &pass.globals_buf),
+            bind_buf(2, &rows),
+            bind_buf(15, &tiles),
+            bind_buf(16, &pass.sort_bins),
         ],
     });
     let apply = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -346,7 +378,12 @@ fn run(
     });
     let mut encoder = device.create_command_encoder(&Default::default());
     {
-        let mut compute = encoder.begin_compute_pass(&Default::default());
+        let mut compute =
+            helio_core::ComputeCmds::from_wgpu(encoder.begin_compute_pass(&Default::default()));
+        // Twice, as frame after frame: a sort leaves its counters ready for the next.
+        for _ in 0..2 {
+            pass.sort_rows(&mut compute, &sort, decals.len() as u32);
+        }
         compute.set_pipeline(&pass.collect_pipeline);
         compute.set_bind_group(0, &bind_group, &[]);
         compute.set_bind_group(1, &textures, &[]);
@@ -386,9 +423,10 @@ fn run(
         .collect()
 }
 
-/// Culling leaves out nothing a loop over every decal draws, and keeps their
-/// order, at the default limit, past one lane's share of rows, and at the
-/// largest limit.
+/// Culling leaves out nothing a loop over every decal draws, and blends them by
+/// sort order and then row (many orders, each shared by many rows, across the
+/// sort's blocks), at the default limit, past one lane's share of rows, and at
+/// the largest limit.
 #[test]
 fn every_pixel_matches_a_loop_over_every_decal() {
     let Some((device, queue)) = device() else {
@@ -403,6 +441,11 @@ fn every_pixel_matches_a_loop_over_every_decal() {
                 *d = bytemuck::Zeroable::zeroed();
             }
         }
+        for (row, d) in decals.iter_mut().enumerate() {
+            d.order_limit = crate::order_limit((row * 7 % 11) as i32 - 5, 0.0);
+        }
+        // The last block's last row lies on top of everything.
+        decals.last_mut().unwrap().order_limit = crate::order_limit(127, 0.0);
         let written = collect(&device, &queue, &decals);
         let (mut painted, mut compared) = (0, 0);
         for y in 0..HEIGHT {
@@ -432,6 +475,78 @@ fn every_pixel_matches_a_loop_over_every_decal() {
         let (spot, _) = expected(&decals, 30, 10);
         assert!(spot[0] > 0.7, "the last row's decal shows: {spot:?}");
     }
+}
+
+/// Where two decals overlap the higher order lies on top, whichever row it is
+/// in; equal orders keep row order.
+#[test]
+fn the_higher_sort_order_lies_on_top() {
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    let over = |color: [f32; 4], order| {
+        let mut row = decal(position(5, 10), Vec3::new(0.2, 0.2, 0.05), 0.0, color);
+        row.order_limit = crate::order_limit(order, 0.0);
+        row
+    };
+    let (red, blue) = ([1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]);
+    for (first, second, top) in [
+        (0, 0, 2),
+        (7, 7, 2),
+        (1, 0, 0),
+        (0, 1, 2),
+        (-1, -2, 0),
+        (127, -128, 0),
+        (-128, 127, 2),
+        (1000, 127, 2),
+    ] {
+        let rows = [over(red, first), over(blue, second)];
+        let got = collect(&device, &queue, &rows)[(10 * WIDTH + 5) as usize];
+        assert!(
+            got[top] > 250 && got[2 - top] < 5,
+            "orders {first} and {second}: {got:?}"
+        );
+    }
+    // Three orders in one tile, none of them in row order.
+    let green = [0.0, 1.0, 0.0, 1.0];
+    let rows = [over(red, 40), over(green, 90), over(blue, -3)];
+    let got = collect(&device, &queue, &rows)[(10 * WIDTH + 5) as usize];
+    assert!(got[1] > 250 && got[0] < 5 && got[2] < 5, "{got:?}");
+}
+
+/// A decal under its screen size limit is not drawn and leaves every pixel as
+/// it was; from twice the limit it is whole, and in between partly there.
+#[test]
+fn a_decal_too_small_on_screen_fades_out() {
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    let center = position(5, 10);
+    let mut row = decal(center, Vec3::new(0.1, 0.1, 0.05), 0.0, [1.0, 0.0, 0.0, 1.0]);
+    // The bounding sphere's radius is 0.15: `distance` away, with a projection
+    // scale of 1, it spans 0.15 / distance of the view's height.
+    let at = |limit: f32, distance: f32| {
+        let mut row = row;
+        row.order_limit = crate::order_limit(0, limit);
+        let eye = center + Vec3::Z * distance;
+        collect_seen(&device, &queue, &[row], |_| 0.0, PLAIN, Some((eye, 1.0)))
+    };
+    let red = |pixels: &[[u8; 4]]| f32::from(pixels[(10 * WIDTH + 5) as usize][0]);
+    assert!(red(&at(0.1, 0.5)) > 250.0, "near: whole");
+    let half = red(&at(0.1, 1.0));
+    assert!((half - 0.6 * 255.0).abs() <= 2.0, "halfway: {half}");
+    assert!(
+        at(0.1, 3.0).iter().all(|p| *p == [51, 51, 51, 255]),
+        "far: gone"
+    );
+    assert!(
+        red(&at(0.0, 3.0)) > 250.0,
+        "no limit: whole at any distance"
+    );
+    row.order_limit = 0;
+    assert!(red(&collect(&device, &queue, &[row])) > 250.0);
 }
 
 /// A decal with a depth fade is whole in the middle of its box, half gone half
@@ -593,7 +708,10 @@ fn the_tile_mask_holds_every_decal_the_pass_accepts() {
         "const DECAL_MASK_WORDS: u32 = {}u;",
         MAX_DECAL_LIMIT / 32
     )));
-    assert!(source.contains("min(globals.decal_count, DECAL_MASK_WORDS * 32u)"));
+    assert!(source.contains("const MAX_ROWS: u32 = DECAL_MASK_WORDS * 32u;"));
+    assert!(source.contains("min(globals.decal_count, MAX_ROWS)"));
+    // The sort's blocks and bins are the shader's.
+    assert!(source.contains(&format!("const SORT_BLOCK: u32 = {}u;", super::SORT_BLOCK)));
 }
 
 /// A decal writes roughness only as its kind says: its own value, scaled by the
@@ -618,7 +736,7 @@ fn a_roughness_decal_writes_its_roughness_and_the_others_do_not() {
         whole.decal_type = kind as u32;
         whole.roughness = 0.8;
         whole.roughness_texture_index = texture;
-        let written = run(&device, &queue, &[whole], |_| 0.0, half_green, true);
+        let written = run(&device, &queue, &[whole], |_| 0.0, half_green, true, None);
         let x = (0..WIDTH).find(|x| depth(*x) != 0.0).unwrap();
         let got = written[x as usize];
         for channel in 0..3 {
