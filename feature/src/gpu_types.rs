@@ -42,7 +42,7 @@ pub enum DecalBlendMode {
 ///     age:                f32,          // updated per frame on CPU or GPU
 ///     normal_adapt:       u32,          // 1 = adapt normal to surface orientation
 ///     depth_fade:         f32,          // share of the half depth it fades over (0 = none)
-///     _pad1:              f32,
+///     order_limit:        u32,          // order and screen size limit ([`order_limit`])
 /// }
 /// ```
 #[repr(C)]
@@ -76,5 +76,20 @@ pub struct GpuDecal {
     /// How much of the box's half depth the decal fades over toward its two end
     /// faces, 0 to 1 (0: opaque up to the faces)
     pub depth_fade: f32,
-    pub _pad1: f32,
+    /// Sort order and screen size limit, packed by [`order_limit`] (0: order 0,
+    /// no limit)
+    pub order_limit: u32,
+}
+
+/// The orders a decal can have: further ones are held at the nearest.
+pub const SORT_ORDERS: std::ops::RangeInclusive<i32> = -128..=127;
+
+/// [`GpuDecal::order_limit`]: `order` (higher lies on top; held in
+/// [`SORT_ORDERS`]) in the low 16 bits, and in the high 16 `fade_screen_size`,
+/// the share of the view's height under which the decal is not drawn (0 to 1;
+/// 0: no limit).
+pub fn order_limit(order: i32, fade_screen_size: f32) -> u32 {
+    let order = order.clamp(*SORT_ORDERS.start(), *SORT_ORDERS.end()) as u16;
+    let size = (fade_screen_size.clamp(0.0, 1.0) * f32::from(u16::MAX)).round() as u16;
+    u32::from(order) | u32::from(size) << 16
 }

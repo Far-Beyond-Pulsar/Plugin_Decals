@@ -17,7 +17,7 @@ pub struct DecalRow {
     pub age: f32,
     pub normal_adapt: u32,
     pub depth_fade: f32,
-    pub _pad1: f32,
+    pub order_limit: u32,
 }
 
 // SAFETY: a `#[repr(C)]` bytemuck `Pod` row: no padding bytes, any bit

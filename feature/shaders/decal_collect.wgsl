@@ -10,7 +10,10 @@ struct GpuDecal {
     roughness_texture_index: u32, roughness: f32,
     blend_mode: u32, decal_type: u32,
     fade_time: f32, fade_start_delay: f32, age: f32,
-    normal_adapt: u32, depth_fade: f32, _pad1: f32,
+    normal_adapt: u32, depth_fade: f32,
+    // Sort order (low 16 bits, signed) and screen size limit (high, unorm):
+    // `order_limit` of `gpu_types.rs`.
+    order_limit: u32,
 }
 
 const BT: u32 = 0u; const BA: u32 = 1u; const BADD: u32 = 2u; const BMUL: u32 = 3u;
@@ -47,7 +50,8 @@ struct DecalGlobals { decal_count: u32, frame: u32, _pad0: u32, _pad1: u32 }
 // The surface's flags are its alpha (`gbuffer_surface_texels`).
 @group(0) @binding(14) var gbuf_extra: texture_2d<f32>;
 // Per tile, row by row: 1 where a decal reaches it (`decal_apply.wgsl` copies
-// those back and leaves the others alone).
+// those back and leaves the others alone). The last `MAX_ROWS` words are the
+// decals' rows in the order they blend in (`cs_sort_*` writes them).
 @group(0) @binding(15) var<storage, read_write> tiles: array<u32>;
 // Scene-wide bindless texture table, shared with the GBuffer pass. Indexed by
 // GpuDecal::albedo_texture_index, which is a texture slot (TextureId::slot()).
@@ -123,14 +127,89 @@ fn decal_tangent_to_world(m: mat4x4<f32>, n: vec3<f32>) -> vec3<f32> {
     return normalize(n.x * tx + n.y * ty + n.z * tz);
 }
 
-// ── Tiled culling ──────────────────────────────────────────────────────────────
-// A workgroup is a 16 x 16 tile. It bounds the positions its pixels show, tests
-// every decal against that box once (its invocations sharing the rows), and
-// each pixel then visits only the decals that reach the tile, in row order (the
-// order they blend in). The list is a bit per row, so no tile overflows it.
+// ── Blend order ────────────────────────────────────────────────────────────────
+// Decals blend by sort order, rows of one order in row order. The rows are
+// sorted once a frame, before the tiles are filled: a counting sort over blocks
+// of rows, so a tile's list is a bit per place in that order and neither a tile
+// nor a pixel pays for the orders. No thread loops over more than a few hundred.
 
 // Rows the tile mask holds: `crate::MAX_DECAL_LIMIT`.
 const DECAL_MASK_WORDS: u32 = 512u;
+const MAX_ROWS: u32 = DECAL_MASK_WORDS * 32u;
+// Rows a sort block holds (`crate::SORT_BLOCK`), and the blocks of the most rows.
+const SORT_BLOCK: u32 = 256u;
+const SORT_BLOCKS: u32 = MAX_ROWS / SORT_BLOCK;
+const SORT_KEYS: u32 = 256u;
+
+// Per sort key and block: the block's rows with that key, then where the next of
+// them goes. Zero between sorts.
+@group(0) @binding(16) var<storage, read_write> bins: array<atomic<u32>>;
+
+var<workgroup> key_totals: array<u32, 256>;
+
+/// Where `tiles` keeps the sorted rows.
+fn sorted_base() -> u32 {
+    return arrayLength(&tiles) - MAX_ROWS;
+}
+
+/// Decal `row`'s sort order as 0..255, the lowest first.
+fn order_key(row: u32) -> u32 {
+    let order = extractBits(bitcast<i32>(decals[row].order_limit), 0u, 16u);
+    return u32(clamp(order + 128, 0, 255));
+}
+
+/// One workgroup a block: counts its rows by key.
+@compute @workgroup_size(256)
+fn cs_sort_count(@builtin(global_invocation_id) id: vec3<u32>) {
+    let row = id.x;
+    if row >= min(globals.decal_count, MAX_ROWS) { return; }
+    atomicAdd(&bins[order_key(row) * SORT_BLOCKS + row / SORT_BLOCK], 1u);
+}
+
+/// One workgroup, an invocation a key: turns the counts into where each block's
+/// rows of a key start, lower keys first and then earlier blocks.
+@compute @workgroup_size(256)
+fn cs_sort_scan(@builtin(local_invocation_index) key: u32) {
+    let blocks = (min(globals.decal_count, MAX_ROWS) + SORT_BLOCK - 1u) / SORT_BLOCK;
+    var total = 0u;
+    for (var block = 0u; block < blocks; block = block + 1u) {
+        total += atomicLoad(&bins[key * SORT_BLOCKS + block]);
+    }
+    key_totals[key] = total;
+    workgroupBarrier();
+    var next = 0u;
+    for (var lower = 0u; lower < key; lower = lower + 1u) {
+        next += key_totals[lower];
+    }
+    for (var block = 0u; block < blocks; block = block + 1u) {
+        let count = atomicLoad(&bins[key * SORT_BLOCKS + block]);
+        atomicStore(&bins[key * SORT_BLOCKS + block], next);
+        next += count;
+    }
+}
+
+/// One invocation a block: places its rows, in row order, and clears its bins.
+@compute @workgroup_size(1)
+fn cs_sort_place(@builtin(workgroup_id) group: vec3<u32>) {
+    let block = group.x;
+    let first = block * SORT_BLOCK;
+    let end = min(first + SORT_BLOCK, min(globals.decal_count, MAX_ROWS));
+    let base = sorted_base();
+    for (var row = first; row < end; row = row + 1u) {
+        let place = atomicAdd(&bins[order_key(row) * SORT_BLOCKS + block], 1u);
+        tiles[base + place] = row;
+    }
+    for (var key = 0u; key < SORT_KEYS; key = key + 1u) {
+        atomicStore(&bins[key * SORT_BLOCKS + block], 0u);
+    }
+}
+
+// ── Tiled culling ──────────────────────────────────────────────────────────────
+// A workgroup is a 16 x 16 tile. It bounds the positions its pixels show, tests
+// every decal against that box once (its invocations sharing the rows), and
+// each pixel then visits only the decals that reach the tile, in the order they
+// blend in. The list is a bit per place in that order, so no tile overflows it.
+
 const TILE_PIXELS: u32 = 256u;
 const NOWHERE: f32 = 1e30;
 
@@ -140,6 +219,32 @@ var<workgroup> tile_lo: vec3<f32>;
 var<workgroup> tile_hi: vec3<f32>;
 var<workgroup> tile_mask: array<atomic<u32>, 512>;
 var<workgroup> tile_reached: atomic<u32>;
+// 1 where a pixel of the tile shows content through a remap.
+var<workgroup> tile_remapped: atomic<u32>;
+
+/// What is left of decal `row` by its size on screen, seen from `eye`: the
+/// diameter of its box's bounding sphere as a share of the view's height. Gone
+/// at its limit and below, whole from twice the limit (all of it with none).
+fn screen_opacity(row: u32, eye: vec3<f32>) -> f32 {
+    let limit = f32(decals[row].order_limit >> 16u) / 65535.0;
+    if limit <= 0.0 { return 1.0; }
+    let m = decals[row].transform;
+    // Row `i` of the matrix is the box's axis `i` over its half extent.
+    var center = vec3<f32>(0.0);
+    var radius2 = 0.0;
+    for (var i = 0u; i < 3u; i = i + 1u) {
+        let axis = vec3<f32>(m[0][i], m[1][i], m[2][i]);
+        let inverse2 = 1.0 / dot(axis, axis);
+        center -= axis * (m[3][i] * inverse2);
+        radius2 += inverse2;
+    }
+    // By the distance to the eye, so turning the camera changes nothing; an
+    // orthographic view draws every distance alike.
+    var away = 1.0;
+    if cameras[0].proj[3][3] == 0.0 { away = max(length(center - eye), 1e-6); }
+    let share = sqrt(radius2) * abs(cameras[0].proj[1][1]) / away;
+    return clamp(share / limit - 1.0, 0.0, 1.0);
+}
 
 /// Whether decal `row`'s box may reach the box `lo`..`hi`: the box's bounds in
 /// decal space against the decal's -1..1 (with a margin for rounding).
@@ -189,6 +294,7 @@ fn cs_main(
         let remap = gbuffer_remap_of(textureLoad(gbuf_surface, pxl, 0).rg);
         if remap >= 0 {
             to_content = view_remaps[remap];
+            atomicStore(&tile_remapped, 1u);
         }
         content_pos = (to_content * vec4<f32>(world_pos, 1.0)).xyz;
         // An upscaled view reads finer levels (`UpscaleOptions`).
@@ -216,13 +322,19 @@ fn cs_main(
     }
     workgroupBarrier();
 
-    let count = min(globals.decal_count, DECAL_MASK_WORDS * 32u);
+    let count = min(globals.decal_count, MAX_ROWS);
+    let base = sorted_base();
     let lo = tile_lo;
     let hi = tile_hi;
+    // A decal too small to show is left out here, so it costs its tiles nothing.
+    // A tile that shows remapped content has more than one eye: its pixels say.
+    let one_eye = atomicLoad(&tile_remapped) == 0u;
     if lo.x <= hi.x {
-        for (var row = lane; row < count; row = row + TILE_PIXELS) {
-            if decal_reaches(row, lo, hi) {
-                atomicOr(&tile_mask[row / 32u], 1u << (row % 32u));
+        for (var rank = lane; rank < count; rank = rank + TILE_PIXELS) {
+            let row = tiles[base + rank];
+            if decal_reaches(row, lo, hi)
+                && (!one_eye || screen_opacity(row, cameras[0].position_near.xyz) > 0.0) {
+                atomicOr(&tile_mask[rank / 32u], 1u << (rank % 32u));
                 atomicStore(&tile_reached, 1u);
             }
         }
@@ -247,16 +359,13 @@ fn cs_main(
     let content_rotation = mat3x3<f32>(to_content[0].xyz, to_content[1].xyz, to_content[2].xyz);
     let content_normal = normalize(content_rotation * en.xyz);
     let words = (count + 31u) / 32u;
-    // Asked once, by a pixel's first decal.
-    var asked = false;
-    for (var word = 0u; word < words; word = word + 1u) {
+    // The eye as the pixel's content sees it.
+    let eye = (to_content * vec4<f32>(cameras[0].position_near.xyz, 1.0)).xyz;
+    let paints = drawn && takes_decals(pxl);
+    for (var word = 0u; word < select(0u, words, paints); word = word + 1u) {
         var bits = atomicLoad(&tile_mask[word]);
-        if bits != 0u && !asked {
-            asked = true;
-            if !drawn || !takes_decals(pxl) { break; }
-        }
         while bits != 0u {
-            let row = word * 32u + firstTrailingBit(bits);
+            let row = tiles[base + word * 32u + firstTrailingBit(bits)];
             bits = bits & (bits - 1u);
             let d = decals[row];
             let da = fade_opacity(d.age, d.fade_start_delay, d.fade_time);
@@ -280,7 +389,8 @@ fn cs_main(
 
             // The texture's alpha is the decal's shape mask, so it gates every
             // channel below (including emissive) rather than just albedo.
-            let opa = tint.a * da * decal_albedo.a * depth_opacity(dl.z, d.depth_fade);
+            let opa = tint.a * da * decal_albedo.a * depth_opacity(dl.z, d.depth_fade)
+                * screen_opacity(row, eye);
             if opa <= 0.0 { continue; }
 
             let wn = content_normal;
