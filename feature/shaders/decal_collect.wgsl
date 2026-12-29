@@ -34,21 +34,21 @@ struct DecalGlobals { decal_count: u32, frame: u32, _pad0: u32, _pad1: u32 }
 // `texture_depth_2d` has no `textureLoad` on WGPU's GL/GLES backend.
 @group(0) @binding(3) var scene_depth: texture_2d<f32>;
 @group(0) @binding(4) var gbuf_albedo: texture_2d<f32>;
-@group(0) @binding(5) var gbuf_normal: texture_2d<f32>;
+@group(0) @binding(5) var gbuf_normal: texture_2d<u32>;
 @group(0) @binding(6) var gbuf_orm: texture_2d<f32>;
-@group(0) @binding(7) var gbuf_emissive: texture_2d<f32>;
+@group(0) @binding(7) var gbuf_emissive: texture_2d<u32>;
 @group(0) @binding(8) var temp_albedo: texture_storage_2d<rgba8unorm, write>;
-@group(0) @binding(9) var temp_normal: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(9) var temp_normal: texture_storage_2d<r32uint, write>;
 @group(0) @binding(10) var temp_orm: texture_storage_2d<rgba8unorm, write>;
-@group(0) @binding(11) var temp_emissive: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(11) var temp_emissive: texture_storage_2d<r32uint, write>;
 // The G-buffer's surface tags: a pixel drawn through a remap (a portal
 // chain's content) says which (`gbuffer_remap_of`).
 @group(0) @binding(12) var gbuf_surface: texture_2d<f32>;
 // `helio_frame_api::lighting::VIEW_REMAPS`: per remap, the drawn space to the
 // content's own world. A uniform: the compute stage binds enough storage.
 @group(0) @binding(13) var<uniform> view_remaps: array<mat4x4<f32>, 1024>;
-// The surface's flags are its alpha (`gbuffer_surface_texels`).
-@group(0) @binding(14) var gbuf_extra: texture_2d<f32>;
+// Holds `SURFACE_FLAG_NO_OVERLAYS` (`gbuffer_surface_texels`).
+@group(0) @binding(14) var gbuf_specular: texture_2d<u32>;
 // Per tile, row by row: 1 where a decal reaches it (`decal_apply.wgsl` copies
 // those back and leaves the others alone). The last `MAX_ROWS` words are the
 // decals' rows in the order they blend in (`cs_sort_*` writes them).
@@ -106,8 +106,7 @@ fn blend_nrm(back: vec3<f32>, front: vec3<f32>, a: f32) -> vec3<f32> {
 
 /// Whether the object the pixel shows takes decals (`SURFACE_FLAG_NO_OVERLAYS`).
 fn takes_decals(pxl: vec2<i32>) -> bool {
-    let flags = u32(round(max(textureLoad(gbuf_extra, pxl, 0).a, 0.0)));
-    return (flags & SURFACE_FLAG_NO_OVERLAYS) == 0u;
+    return (textureLoad(gbuf_specular, pxl, 0).x & GBUFFER_SPECULAR_NO_OVERLAYS) == 0u;
 }
 
 /// Rotate a decal tangent-space normal into world space.
@@ -352,12 +351,16 @@ fn cs_main(
     texture_demand_take_turn(id.y * u32(sz.x) + id.x, globals.frame);
     let ea = textureLoad(gbuf_albedo, pxl, 0);
     let en = textureLoad(gbuf_normal, pxl, 0);
+    let surface_normal = helio_gbuffer_normal(en);
     let eo = textureLoad(gbuf_orm, pxl, 0);
     let ee = textureLoad(gbuf_emissive, pxl, 0);
 
-    var ra = ea; var rn = en; var ro = eo; var re = ee;
+    // The normal and emission stay the words they are where no decal says anything of them.
+    var ra = ea; var ro = eo;
+    var rn = surface_normal; var normal_painted = false;
+    var re = vec4<f32>(scene_unpack_radiance(ee.x), 0.0); var emission_painted = false;
     let content_rotation = mat3x3<f32>(to_content[0].xyz, to_content[1].xyz, to_content[2].xyz);
-    let content_normal = normalize(content_rotation * en.xyz);
+    let content_normal = normalize(content_rotation * surface_normal);
     let words = (count + 31u) / 32u;
     // The eye as the pixel's content sees it.
     let eye = (to_content * vec4<f32>(cameras[0].position_near.xyz, 1.0)).xyz;
@@ -417,18 +420,19 @@ fn cs_main(
                 else if d.blend_mode == BADD { ra = blend_add(ra, dc); }
                 else if d.blend_mode == BMUL { ra = blend_mul(ra, dc); }
                 if has_normal_map {
-                    rn = vec4<f32>(transpose(content_rotation) * blend_nrm(wn, fnrm, opa), en.a);
+                    rn = transpose(content_rotation) * blend_nrm(wn, fnrm, opa);
+                    normal_painted = true;
                 }
             }
             if d.decal_type == DT_NO && has_normal_map {
-                rn = vec4<f32>(transpose(content_rotation) * blend_nrm(wn, fnrm, opa), en.a);
+                rn = transpose(content_rotation) * blend_nrm(wn, fnrm, opa);
+                normal_painted = true;
             }
             if d.decal_type == DT_EM || d.decal_type == DT_AL {
-                // Weighted by the decal's own opacity: the surface's emissive
-                // alpha says nothing about the decal (it gated non-emissive
-                // surfaces out entirely).
+                // Weighted by the decal's own opacity.
                 let de = vec4<f32>(tint.rgb, opa);
                 re = select(blend_over(re, de), blend_add(re, de), d.blend_mode == BADD);
+                emission_painted = true;
             }
             if (d.decal_type == DT_AL || d.decal_type == DT_AR) && (d.blend_mode == BT || d.blend_mode == BA) {
                 // The decal's own roughness, scaled by its texture's green
@@ -447,7 +451,7 @@ fn cs_main(
     // Written whatever the pixel shows: `decal_apply.wgsl` copies every pixel of
     // the tile back, so one left out would get what an earlier frame left here.
     textureStore(temp_albedo, pxl, ra);
-    textureStore(temp_normal, pxl, rn);
+    textureStore(temp_normal, pxl, vec4<u32>(select(en.x, scene_pack_unit(rn), normal_painted), 0u, 0u, 0u));
     textureStore(temp_orm, pxl, ro);
-    textureStore(temp_emissive, pxl, re);
+    textureStore(temp_emissive, pxl, vec4<u32>(select(ee.x, scene_pack_radiance(re.rgb), emission_painted), 0u, 0u, 0u));
 }

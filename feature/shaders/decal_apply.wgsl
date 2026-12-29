@@ -4,14 +4,14 @@
 // Per tile, 1 where a decal reaches it (`decal_collect.wgsl`).
 @group(0) @binding(0) var<storage, read> tiles: array<u32>;
 @group(0) @binding(3) var temp_albedo: texture_2d<f32>;
-@group(0) @binding(4) var temp_normal: texture_2d<f32>;
+@group(0) @binding(4) var temp_normal: texture_2d<u32>;
 @group(0) @binding(5) var temp_orm: texture_2d<f32>;
-@group(0) @binding(6) var temp_emissive: texture_2d<f32>;
+@group(0) @binding(6) var temp_emissive: texture_2d<u32>;
 
 @group(0) @binding(7)  var gbuf_albedo:  texture_storage_2d<rgba8unorm, write>;
-@group(0) @binding(8)  var gbuf_normal:  texture_storage_2d<rgba16float, write>;
+@group(0) @binding(8)  var gbuf_normal:  texture_storage_2d<r32uint, write>;
 @group(0) @binding(9)  var gbuf_orm:     texture_storage_2d<rgba8unorm, write>;
-@group(0) @binding(10) var gbuf_emissive: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(10) var gbuf_emissive: texture_storage_2d<r32uint, write>;
 
 @compute @workgroup_size(16, 16, 1)
 fn cs_main(
