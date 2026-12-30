@@ -44,8 +44,8 @@ pub(crate) struct DecalPorts {
     emissive: Port<Texture>,
     /// The G-buffer's surface tags (which pixels were drawn through a remap).
     surface: Port<Texture>,
-    /// The surface's flags.
-    extra: Port<Texture>,
+    /// Which objects take no decals.
+    specular: Port<Texture>,
     depth: Port<Texture>,
     /// The materials' texture table (a decal's textures are in it). Without
     /// materials no decal has a texture to draw and the pass is off.
@@ -67,7 +67,7 @@ impl Ports for DecalPorts {
             orm: target(io, gbuffer::ORM),
             emissive: target(io, gbuffer::EMISSIVE),
             surface: io.read(gbuffer::SURFACE.name, gbuffer::SURFACE),
-            extra: io.read(gbuffer::EXTRA.name, gbuffer::EXTRA),
+            specular: io.read(gbuffer::SPECULAR.name, gbuffer::SPECULAR),
             depth: io.read("depth", gbuffer::DEPTH),
             materials: io.read("material_textures", helio_mats::MATERIAL_TABLE),
             remaps: io.maybe("view_remaps", lighting::VIEW_REMAPS),
@@ -155,9 +155,9 @@ impl DecalPass {
                 bgl_entry_buf(2, wgpu::BufferBindingType::Storage { read_only: true }),
                 bgl_entry_tex(3, wgpu::TextureSampleType::Float { filterable: false }),
                 bgl_entry_tex(4, wgpu::TextureSampleType::Float { filterable: false }),
-                bgl_entry_tex(5, wgpu::TextureSampleType::Float { filterable: false }),
+                bgl_entry_tex(5, wgpu::TextureSampleType::Uint),
                 bgl_entry_tex(6, wgpu::TextureSampleType::Float { filterable: false }),
-                bgl_entry_tex(7, wgpu::TextureSampleType::Float { filterable: false }),
+                bgl_entry_tex(7, wgpu::TextureSampleType::Uint),
                 bgl_entry_tex_storage(
                     8,
                     wgpu::StorageTextureAccess::WriteOnly,
@@ -166,7 +166,7 @@ impl DecalPass {
                 bgl_entry_tex_storage(
                     9,
                     wgpu::StorageTextureAccess::WriteOnly,
-                    wgpu::TextureFormat::Rgba16Float,
+                    gbuffer::NORMAL_FORMAT,
                 ),
                 bgl_entry_tex_storage(
                     10,
@@ -176,11 +176,11 @@ impl DecalPass {
                 bgl_entry_tex_storage(
                     11,
                     wgpu::StorageTextureAccess::WriteOnly,
-                    wgpu::TextureFormat::Rgba16Float,
+                    gbuffer::EMISSIVE_FORMAT,
                 ),
                 bgl_entry_tex(12, wgpu::TextureSampleType::Float { filterable: false }),
                 bgl_entry_buf(13, wgpu::BufferBindingType::Uniform),
-                bgl_entry_tex(14, wgpu::TextureSampleType::Float { filterable: false }),
+                bgl_entry_tex(14, wgpu::TextureSampleType::Uint),
                 bgl_entry_buf(15, wgpu::BufferBindingType::Storage { read_only: false }),
             ],
         });
@@ -248,9 +248,9 @@ impl DecalPass {
             entries: &[
                 bgl_entry_buf(0, wgpu::BufferBindingType::Storage { read_only: true }),
                 bgl_entry_tex(3, wgpu::TextureSampleType::Float { filterable: false }),
-                bgl_entry_tex(4, wgpu::TextureSampleType::Float { filterable: false }),
+                bgl_entry_tex(4, wgpu::TextureSampleType::Uint),
                 bgl_entry_tex(5, wgpu::TextureSampleType::Float { filterable: false }),
-                bgl_entry_tex(6, wgpu::TextureSampleType::Float { filterable: false }),
+                bgl_entry_tex(6, wgpu::TextureSampleType::Uint),
                 bgl_entry_tex_storage(
                     7,
                     wgpu::StorageTextureAccess::WriteOnly,
@@ -259,7 +259,7 @@ impl DecalPass {
                 bgl_entry_tex_storage(
                     8,
                     wgpu::StorageTextureAccess::WriteOnly,
-                    wgpu::TextureFormat::Rgba16Float,
+                    gbuffer::NORMAL_FORMAT,
                 ),
                 bgl_entry_tex_storage(
                     9,
@@ -269,7 +269,7 @@ impl DecalPass {
                 bgl_entry_tex_storage(
                     10,
                     wgpu::StorageTextureAccess::WriteOnly,
-                    wgpu::TextureFormat::Rgba16Float,
+                    gbuffer::EMISSIVE_FORMAT,
                 ),
             ],
         });
@@ -340,7 +340,7 @@ impl DecalPass {
         ));
         self.temp_normal = Some(make_temp(
             device,
-            wgpu::TextureFormat::Rgba16Float,
+            gbuffer::NORMAL_FORMAT,
             "DecalTemp_Normal",
             size,
         ));
@@ -352,7 +352,7 @@ impl DecalPass {
         ));
         self.temp_emissive = Some(make_temp(
             device,
-            wgpu::TextureFormat::Rgba16Float,
+            gbuffer::EMISSIVE_FORMAT,
             "DecalTemp_Emissive",
             size,
         ));
@@ -599,7 +599,7 @@ impl RenderPass for DecalPass {
             ctx.view(self.io.emissive),
         ];
         let surface_view = ctx.view(self.io.surface);
-        let extra_view = ctx.view(self.io.extra);
+        let specular_view = ctx.view(self.io.specular);
         let remaps = ctx.try_buffer(self.io.remaps);
         let decals_buf = ctx.buffer(self.io.decals);
         self.ensure_temp(ctx.width, ctx.height, ctx.device);
@@ -631,7 +631,7 @@ impl RenderPass for DecalPass {
                     bind_tex(11, te),
                     bind_tex(12, &surface_view),
                     bind_buf(13, remaps),
-                    bind_tex(14, &extra_view),
+                    bind_tex(14, &specular_view),
                     bind_buf(15, tiles),
                 ],
             },

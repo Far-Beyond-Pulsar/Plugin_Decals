@@ -3,6 +3,7 @@
 //! was. Skips without an adapter.
 
 use glam::{Mat4, Quat, Vec3};
+use helio_frame_api::gbuffer;
 use wgpu::util::DeviceExt;
 
 use super::{bind_buf, bind_tex, build_texture_bind_group, DecalPass, TILE};
@@ -120,19 +121,19 @@ const PLAIN: &[&[u8]] = &[&[255; 4]];
 
 /// The G-buffer's albedo after both kernels ran with `decals` in the rows.
 fn collect(device: &wgpu::Device, queue: &wgpu::Queue, decals: &[GpuDecal]) -> Vec<[u8; 4]> {
-    collect_from(device, queue, decals, |_| 0.0, PLAIN)
+    collect_from(device, queue, decals, |_| 0, PLAIN)
 }
 
-/// [`collect`] over surfaces whose flags, as the G-buffer holds them, are `flags` of the column,
+/// [`collect`] over surfaces whose specular texel is `specular` of the column,
 /// with the square texture of `levels` (RGBA8, the largest first) in every slot.
 fn collect_from(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     decals: &[GpuDecal],
-    flags: impl Fn(u32) -> f32,
+    specular: impl Fn(u32) -> u32,
     levels: &[&[u8]],
 ) -> Vec<[u8; 4]> {
-    collect_seen(device, queue, decals, flags, levels, None)
+    collect_seen(device, queue, decals, specular, levels, None)
 }
 
 /// [`collect_from`] through a perspective view: its eye and the vertical scale
@@ -141,11 +142,11 @@ fn collect_seen(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     decals: &[GpuDecal],
-    flags: impl Fn(u32) -> f32,
+    specular: impl Fn(u32) -> u32,
     levels: &[&[u8]],
     seen: Option<(Vec3, f32)>,
 ) -> Vec<[u8; 4]> {
-    run(device, queue, decals, flags, levels, false, seen)
+    run(device, queue, decals, specular, levels, false, seen)
 }
 
 /// [`collect_from`], reading back the G-buffer's surface values (occlusion,
@@ -155,7 +156,7 @@ fn run(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     decals: &[GpuDecal],
-    flags: impl Fn(u32) -> f32,
+    specular: impl Fn(u32) -> u32,
     levels: &[&[u8]],
     surface_values: bool,
     seen: Option<(Vec3, f32)>,
@@ -231,9 +232,9 @@ fn run(
         &base,
     );
     let normal = texture(
-        wgpu::TextureFormat::Rgba16Float,
+        gbuffer::NORMAL_FORMAT,
         sampled | storage,
-        &vec![0; pixels * 8],
+        &vec![0; pixels * 4],
     );
     let orm = texture(
         wgpu::TextureFormat::Rgba8Unorm,
@@ -241,33 +242,35 @@ fn run(
         &vec![0; pixels * 4],
     );
     let emissive = texture(
-        wgpu::TextureFormat::Rgba16Float,
+        gbuffer::EMISSIVE_FORMAT,
         sampled | storage,
-        &vec![0; pixels * 8],
+        &vec![0; pixels * 4],
     );
     let surface = texture(
         wgpu::TextureFormat::Rg16Float,
         sampled,
         &vec![0; pixels * 4],
     );
-    let extra: Vec<f32> = (0..HEIGHT)
-        .flat_map(|_| (0..WIDTH).flat_map(|x| [0.0, 0.0, 0.0, flags(x)]))
+    let specular: Vec<u32> = (0..HEIGHT)
+        .flat_map(|_| (0..WIDTH).map(&specular))
         .collect();
-    let extra = texture(
-        wgpu::TextureFormat::Rgba32Float,
+    let specular = texture(
+        gbuffer::SPECULAR_FORMAT,
         sampled,
-        bytemuck::cast_slice(&extra),
+        bytemuck::cast_slice(&specular),
     );
     // The temporaries hold what an earlier frame left there.
     let stale = [
-        (wgpu::TextureFormat::Rgba8Unorm, 4),
-        (wgpu::TextureFormat::Rgba16Float, 8),
-        (wgpu::TextureFormat::Rgba8Unorm, 4),
-        (wgpu::TextureFormat::Rgba16Float, 8),
+        gbuffer::ALBEDO_FORMAT,
+        gbuffer::NORMAL_FORMAT,
+        gbuffer::ORM_FORMAT,
+        gbuffer::EMISSIVE_FORMAT,
     ]
-    .map(|(format, bytes)| texture(format, sampled | storage, &vec![0; pixels * bytes]));
-    let inputs = [&depths, &albedo, &normal, &orm, &emissive, &surface, &extra]
-        .map(|t| t.create_view(&Default::default()));
+    .map(|format| texture(format, sampled | storage, &vec![0; pixels * 4]));
+    let inputs = [
+        &depths, &albedo, &normal, &orm, &emissive, &surface, &specular,
+    ]
+    .map(|t| t.create_view(&Default::default()));
     let output_views = stale.each_ref().map(|t| t.create_view(&Default::default()));
     let tiles = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
@@ -531,7 +534,7 @@ fn a_decal_too_small_on_screen_fades_out() {
         let mut row = row;
         row.order_limit = crate::order_limit(0, limit);
         let eye = center + Vec3::Z * distance;
-        collect_seen(&device, &queue, &[row], |_| 0.0, PLAIN, Some((eye, 1.0)))
+        collect_seen(&device, &queue, &[row], |_| 0, PLAIN, Some((eye, 1.0)))
     };
     let red = |pixels: &[[u8; 4]]| f32::from(pixels[(10 * WIDTH + 5) as usize][0]);
     assert!(red(&at(0.1, 0.5)) > 250.0, "near: whole");
@@ -581,7 +584,7 @@ fn a_depth_fade_takes_a_decal_out_toward_its_end_faces() {
 }
 
 /// A decal paints the object that takes decals and leaves the one beside it, whose surface
-/// says it takes none, as it was; the other flags of a surface change nothing.
+/// says it takes none, as it was; its reflectance changes nothing.
 #[test]
 fn a_surface_that_takes_no_decals_keeps_its_own_look() {
     let Some((device, queue)) = device() else {
@@ -595,11 +598,14 @@ fn a_surface_that_takes_no_decals_keeps_its_own_look() {
         0.0,
         [1.0, 0.0, 0.0, 1.0],
     );
+    // Every bit of the reflectance, and the bit past it that keeps decals off.
+    const REFLECTANCE: u32 = (1 << 30) - 1;
+    const NO_OVERLAYS: u32 = 1 << 30;
     let written = collect_from(
         &device,
         &queue,
         &[row],
-        |x| if x < 6 { 255.0 } else { 256.0 + 8.0 },
+        |x| if x < 6 { REFLECTANCE } else { NO_OVERLAYS },
         PLAIN,
     );
     let at = |x: u32| written[(10 * WIDTH + x) as usize];
@@ -664,7 +670,7 @@ fn a_decal_reads_the_level_a_pixel_covers() {
         let mut row = decal(position(30, 10), Vec3::new(half, half, 0.05), 0.0, [1.0; 4]);
         row.albedo_texture_index = 1;
         let texel =
-            collect_from(&device, &queue, &[row], |_| 0.0, &levels)[(10 * WIDTH + 30) as usize];
+            collect_from(&device, &queue, &[row], |_| 0, &levels)[(10 * WIDTH + 30) as usize];
         assert!(
             texel[near] > 250 && texel[far] < 5,
             "half size {half}: {texel:?}"
@@ -736,7 +742,7 @@ fn a_roughness_decal_writes_its_roughness_and_the_others_do_not() {
         whole.decal_type = kind as u32;
         whole.roughness = 0.8;
         whole.roughness_texture_index = texture;
-        let written = run(&device, &queue, &[whole], |_| 0.0, half_green, true, None);
+        let written = run(&device, &queue, &[whole], |_| 0, half_green, true, None);
         let x = (0..WIDTH).find(|x| depth(*x) != 0.0).unwrap();
         let got = written[x as usize];
         for channel in 0..3 {
