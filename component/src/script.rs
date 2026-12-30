@@ -3,12 +3,14 @@
 
 use glam::{DQuat, DVec3, EulerRot, Vec3};
 use pulsar_scenedb::{Entity, World, component_methods};
-use pulsar_world_registry::pulsar_scene_model::attachments::owner_of;
+use pulsar_world_registry::instances::duplicate_instance;
+use pulsar_world_registry::pulsar_scene_model::attachments::{self, owner_of};
 use pulsar_world_registry::pulsar_scene_model::components::Transform;
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::{
     local_for_entity, world_matrix_of, world_transform_of,
 };
 use pulsar_world_registry::pulsar_scene_model::motion::ensure_can_move;
+use pulsar_world_registry::pulsar_scene_model::{SceneWorldExt, SpawnObject};
 use pulsar_world_registry::{System, SystemContext, systems::COMPONENTS};
 
 use crate::DecalComponent;
@@ -20,6 +22,8 @@ pub struct DecalFade {
     to: f32,
     seconds: f32,
     passed: f32,
+    /// Take the decal's object away once it has ended.
+    remove: bool,
 }
 
 impl DecalFade {
@@ -31,12 +35,29 @@ impl DecalFade {
     }
 }
 
+/// A decal that leaves: it waits, fades to nothing and takes its object with
+/// it. Never saved.
+#[derive(Clone, Copy, Debug)]
+pub struct DecalLife {
+    wait: f32,
+    fade: f32,
+}
+
+impl DecalLife {
+    /// The wait `seconds` later; `Some` seconds into the fade once it is over.
+    fn go_on(&mut self, seconds: f32) -> Option<f32> {
+        self.wait -= seconds.max(0.0);
+        (self.wait <= 0.0).then(|| -self.wait)
+    }
+}
+
 /// Carries the fades on, in a game.
 pub const FADE: System = System::new("pulsar.decals.fade", run).after(&[COMPONENTS]);
 
 fn run(ctx: &mut SystemContext<'_>) {
     let seconds = ctx.delta_seconds;
     let world = &mut *ctx.world;
+    leave(world, seconds);
     let fading: Vec<(Entity, DecalFade)> = world
         .query::<&DecalFade>()
         .map(|(instance, fade)| (instance, *fade))
@@ -46,12 +67,73 @@ fn run(ctx: &mut SystemContext<'_>) {
         if let Some(mut decal) = world.get_mut::<DecalComponent>(instance) {
             decal.opacity = opacity;
         }
-        if ended {
+        if ended && fade.remove {
+            take_away(world, instance);
+        } else if ended {
             world.remove::<DecalFade>(instance);
         } else {
             world.insert(instance, fade);
         }
     }
+}
+
+/// Removes a decal that has left: with its object, when that holds nothing
+/// else (a spawned one), and alone from an object with more to it.
+fn take_away(world: &mut World, instance: Entity) {
+    match owner_of(world, instance) {
+        Some(object)
+            if attachments::instances(world, object).len() == 1
+                && world.children_of(Some(object)).is_empty() =>
+        {
+            world.despawn_tree(object);
+        }
+        Some(_) => {
+            attachments::detach(world, instance);
+        }
+        None => {
+            world.despawn(instance);
+        }
+    }
+}
+
+/// Counts the lives down, and starts the fade of those whose wait is over.
+fn leave(world: &mut World, seconds: f32) {
+    let living: Vec<(Entity, DecalLife)> = world
+        .query::<&DecalLife>()
+        .map(|(instance, life)| (instance, *life))
+        .collect();
+    for (instance, mut life) in living {
+        let Some(over) = life.go_on(seconds) else {
+            world.insert(instance, life);
+            continue;
+        };
+        world.remove::<DecalLife>(instance);
+        let Some(from) = world
+            .get::<DecalComponent>(instance)
+            .map(|decal| decal.opacity)
+        else {
+            continue;
+        };
+        // With no time to fade in, it has ended already. The fade goes on by
+        // what the wait overshot, less this step's share, which `run` adds.
+        world.insert(
+            instance,
+            DecalFade {
+                from,
+                to: 0.0,
+                seconds: life.fade.max(f32::EPSILON),
+                passed: (over - seconds.max(0.0)).max(-seconds.max(0.0)),
+                remove: true,
+            },
+        );
+    }
+}
+
+/// The rotation, in a transform's degrees, that lays a decal on a surface whose
+/// outward side is `normal`.
+pub fn surface_rotation(normal: DVec3) -> [f32; 3] {
+    let (y, x, z) = lying_on(normal).to_euler(EulerRot::YXZ);
+    [x, y, z].map(|angle| angle.to_degrees() as f32)
 }
 
 /// The turn that lays the box's Z along `normal`, the image upright on a wall
@@ -91,6 +173,7 @@ impl DecalComponent {
                     to,
                     seconds,
                     passed: 0.0,
+                    remove: false,
                 },
             );
         } else {
@@ -120,13 +203,81 @@ impl DecalComponent {
         ensure_can_move(world, object)?;
         let mut pose = world_transform_of(world, object).ok_or("the decal has no Transform")?;
         pose.position = point.as_dvec3().to_array();
-        let (y, x, z) = lying_on(normal).to_euler(EulerRot::YXZ);
-        pose.rotation = [x, y, z].map(|angle| angle.to_degrees() as f32);
+        pose.rotation = surface_rotation(normal);
         let local = local_for_entity(world, object, pose);
         world
             .get_mut::<Transform>(object)
             .ok_or("the decal has no Transform")?
             .set(local);
+        Ok(())
+    }
+
+    /// Puts a copy of this decal, on a new object, on the surface at `point`
+    /// whose outward side is `normal`: what a raycast's hit gives. With a
+    /// `lifetime` above 0 the copy stays that many seconds, then fades over
+    /// `fade_seconds` and is removed; at 0 it stays.
+    #[world_method(category = "Decal")]
+    fn spawn_at(
+        world: &mut World,
+        entity: Entity,
+        point: Vec3,
+        normal: Vec3,
+        lifetime: f32,
+        fade_seconds: f32,
+    ) -> Result<(), String> {
+        let normal = normal
+            .as_dvec3()
+            .try_normalize()
+            .ok_or("the surface's normal has no direction")?;
+        let mut decal = world
+            .get::<DecalComponent>(entity)
+            .ok_or("DecalComponent is missing")?
+            .clone();
+        decal.enabled = true;
+        let object = owner_of(world, entity).unwrap_or(entity);
+        let mut pose = world_transform_of(world, object).ok_or("the decal has no Transform")?;
+        pose.position = point.as_dvec3().to_array();
+        pose.rotation = surface_rotation(normal);
+        let spawned = world
+            .spawn_object(SpawnObject::new("Decal").with_transform(pose))
+            .map_err(|error| error.to_string())?;
+        let copy =
+            duplicate_instance(world, entity, spawned, None).map_err(|error| error.to_string())?;
+        if let Some(mut value) = world.get_mut::<DecalComponent>(copy) {
+            *value = decal;
+        }
+        if lifetime > 0.0 {
+            world.insert(
+                copy,
+                DecalLife {
+                    wait: lifetime,
+                    fade: fade_seconds,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// Lets the decal stay `seconds`, then fades it out over `fade_seconds`
+    /// and removes it, with its object if that holds nothing else.
+    #[world_method(category = "Decal")]
+    fn remove_after(
+        world: &mut World,
+        entity: Entity,
+        seconds: f32,
+        fade_seconds: f32,
+    ) -> Result<(), String> {
+        world
+            .get::<DecalComponent>(entity)
+            .ok_or("DecalComponent is missing")?;
+        world.remove::<DecalFade>(entity);
+        world.insert(
+            entity,
+            DecalLife {
+                wait: seconds.max(0.0),
+                fade: fade_seconds,
+            },
+        );
         Ok(())
     }
 
@@ -158,9 +309,20 @@ mod tests {
             to: 0.0,
             seconds: 2.0,
             passed: 0.0,
+            remove: false,
         };
         assert_eq!(fade.go_on(0.5), (0.75, false));
         assert_eq!(fade.go_on(5.0), (0.0, true));
+    }
+
+    #[test]
+    fn a_life_waits_and_then_hands_over_what_it_overshot() {
+        let mut life = DecalLife {
+            wait: 1.0,
+            fade: 2.0,
+        };
+        assert_eq!(life.go_on(0.75), None);
+        assert_eq!(life.go_on(0.5), Some(0.25));
     }
 
     #[test]

@@ -36,6 +36,15 @@ fn build_rendering(p: &mut pulsar_plugins::PluginBuilder) {
     use engine_backend::subsystems::render::RenderFeatureRegistration;
     use helio_component::texture_assets::TextureBindingRegistration;
 
+    // The selected decals' boxes and projection arrows in an editor viewport.
+    p.add(
+        engine_backend::subsystems::render::EditorLinesRegistration {
+            origin: p.origin(),
+            name: "decals",
+            new: decals_component::new_decal_guides,
+        },
+    );
+
     // The decal drawer, after the G-buffer's.
     p.add(RenderFeatureRegistration {
         origin: p.origin(),
