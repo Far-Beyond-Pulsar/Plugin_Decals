@@ -19,9 +19,11 @@
 //! registration above, in one place.
 
 pub mod component;
+mod script;
 #[cfg(feature = "gpu")]
 mod rows;
 
 pub use component::*;
+pub use script::{DecalFade, FADE};
 #[cfg(feature = "gpu")]
 pub use rows::*;
