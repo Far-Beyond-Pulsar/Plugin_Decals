@@ -12,8 +12,8 @@
 //!
 //! - [`runtime`]: what a game links. The component class, the Helio feature,
 //!   the scene rows and the texture binding.
-//! - The editor (with the `editor` feature) registers nothing: the inspector
-//!   edits a decal through its reflected properties.
+//! - `editor` (with the `editor` feature): what the editor adds. The Decals
+//!   tool mode (click a surface to place, drag the box's handles to size).
 //!
 //! Every registration names this crate as its origin
 //! (`p.origin()`), so the plugin gate skips all of them while
@@ -43,10 +43,14 @@ pub fn build(p: &mut pulsar_plugins::PluginBuilder) {
         bytes: include_bytes!("../icon.png"),
     });
     runtime::build(p);
+    #[cfg(feature = "editor")]
+    editor::build(p);
 }
 
 pub use decals_component;
 
+#[cfg(feature = "editor")]
+mod editor;
 #[cfg(feature = "gpu")]
 mod limit;
 pub mod runtime;

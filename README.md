@@ -29,18 +29,27 @@ the plugin registers what it contributes: its component classes, every
 registration that names an origin (`pulsar_plugins::origin!()`) and the
 descriptor. The other crates hold the code and register nothing but their
 types' own attachments, so `src/runtime.rs` lists everything the plugin
-brings (its editor registers nothing yet). The plugin's
+brings (`src/editor.rs` the editor's). The plugin's
 integration tests (`tests/`) link the root, as a game does.
 
 - **Runtime module** (what a game built for a project links): `decals_plugin`.
 - **Editor module** (what the editor links in addition): `decals_plugin` with its
-  `editor` feature (no editor UI yet).
+  `editor` feature (the Decals tool mode).
 - **Requires**: nothing. A project enables or disables the plugin in its
   `Pulsar.toml` (`[plugins]`); disabled, the kind is absent and the frame
   draws without it.
 - **Reads other kinds through**: `helio-mats` (materials).
 - **Its standalone hosts also compose**: `helio-pass-gi` (gi); `helio-light-api, helio-light-host` (lights); `helio-mats` (materials); `helio-mesh-api, helio-mesh-host, helio-pass-forward-lit` (meshes); `helio-pass-sky` (sky) (demos and GPU tests
   draw a whole scene; the plugin itself does not depend on these).
+
+## Placing and sizing
+
+The **Decals** tool mode puts a decal where you click, on the surface under the pointer, projecting into it, with the
+settings of the selected decal if there is one. The handles on the faces of the selected decal's box size it about its
+middle. A selected decal shows its box and an arrow along the way it projects, in any mode.
+
+In scripts, `spawn_at` puts a copy of a decal on a raycast's hit, optionally with a lifetime after which it fades out
+and is removed, and `remove_after` does the same to a decal that is already there.
 
 ## What takes a decal
 

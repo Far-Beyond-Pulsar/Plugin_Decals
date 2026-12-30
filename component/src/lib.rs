@@ -19,11 +19,15 @@
 //! registration above, in one place.
 
 pub mod component;
-mod script;
+#[cfg(feature = "gpu")]
+mod lines;
 #[cfg(feature = "gpu")]
 mod rows;
+mod script;
 
 pub use component::*;
-pub use script::{DecalFade, FADE};
+#[cfg(feature = "gpu")]
+pub use lines::new_decal_guides;
 #[cfg(feature = "gpu")]
 pub use rows::*;
+pub use script::{DecalFade, DecalLife, FADE, surface_rotation};

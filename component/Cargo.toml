@@ -19,8 +19,10 @@ gpu = [
     "dep:helio-feature-api",
     "dep:helio-scene-join",
     "dep:helio-pass-decal",
+    "dep:helio",
     "helio_component/gpu",
     "pulsar_scenedb/gpu",
+    "engine_backend/render",
 ]
 
 [dependencies]
@@ -32,6 +34,11 @@ pulsar_scenedb_derive = { workspace = true }
 pulsar_world_registry = { workspace = true }
 helio_component = { workspace = true }
 engine_state = { workspace = true }
+# The editor-line trait. The game's slim feature set (as pulsar_game): linking
+# the plugin must not pull the editor's features into a game build. A path
+# dependency because the workspace table cannot opt out of default features.
+engine_backend = { path = "../../../../crates/core/engine_backend", default-features = false }
+helio = { workspace = true, optional = true }
 # The engine-class derive logs through it.
 tracing = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

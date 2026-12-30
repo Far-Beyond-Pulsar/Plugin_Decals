@@ -2,3 +2,9 @@
 
 # Property categories (keyed by the English text)
 "Decal": "Decal"
+
+# The Decals tool mode
+Decals.Mode.Name: "Decals"
+Decals.Mode.Description: "Decals auf Flächen setzen und ihre Größe ändern"
+Decals.Mode.Hint: "Auf eine Fläche klicken, um ein Decal zu setzen; an einem Griff des Kastens ziehen, um die Größe zu ändern. Strg- oder Umschalt-Klick wählt wie gewohnt aus."
+Decals.Mode.Resize: "Decal-Größe ändern"
