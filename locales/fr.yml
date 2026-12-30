@@ -2,3 +2,11 @@
 
 # Property categories (keyed by the English text)
 "Decal": "Décalque"
+
+# The Decals tool mode
+Decals:
+  Mode:
+    Name: "Décalques"
+    Description: "Placer des décalques sur les surfaces et les redimensionner"
+    Hint: "Cliquez sur une surface pour poser un décalque ; faites glisser une poignée de sa boîte pour le redimensionner. Ctrl ou Maj + clic sélectionne comme d’habitude."
+    Resize: "Redimensionner le décalque"
