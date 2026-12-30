@@ -4,9 +4,7 @@
 "Decal": "贴花"
 
 # The Decals tool mode
-Decals:
-  Mode:
-    Name: "贴花"
-    Description: "在表面上放置贴花并调整大小"
-    Hint: "单击表面放置贴花；拖动方框上的控制点调整大小。按住 Ctrl 或 Shift 单击照常选择。"
-    Resize: "调整贴花大小"
+Decals.Mode.Name: "贴花"
+Decals.Mode.Description: "在表面上放置贴花并调整大小"
+Decals.Mode.Hint: "单击表面放置贴花；拖动方框上的控制点调整大小。按住 Ctrl 或 Shift 单击照常选择。"
+Decals.Mode.Resize: "调整贴花大小"

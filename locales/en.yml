@@ -4,9 +4,7 @@
 "Decal": "Decal"
 
 # The Decals tool mode
-Decals:
-  Mode:
-    Name: "Decals"
-    Description: "Place decals on surfaces and size them"
-    Hint: "Click a surface to place a decal; drag a handle of its box to size it. Ctrl or Shift click selects as usual."
-    Resize: "Resize Decal"
+Decals.Mode.Name: "Decals"
+Decals.Mode.Description: "Place decals on surfaces and size them"
+Decals.Mode.Hint: "Click a surface to place a decal; drag a handle of its box to size it. Ctrl or Shift click selects as usual."
+Decals.Mode.Resize: "Resize Decal"
