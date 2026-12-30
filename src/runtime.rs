@@ -8,7 +8,10 @@ use engine_backend::scene::{ClassSpec, ComponentsBuilder};
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     // ── Component classes ───────────────────────────────────────────────────
 
-    p.components().class::<DecalComponent>(ClassSpec::default());
+    p.components().class::<DecalComponent>(ClassSpec {
+        systems: &[decals_component::FADE],
+        ..ClassSpec::default()
+    });
 
     // What a new component's texture choice starts as: the project's.
     p.add(pulsar_settings::project::ProjectSettingsRegistration {

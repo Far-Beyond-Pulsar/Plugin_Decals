@@ -26,6 +26,7 @@ gpu = [
 [dependencies]
 engine_class_derive = { workspace = true }
 pulsar_reflection = { workspace = true }
+glam = { workspace = true }
 pulsar_scenedb = { workspace = true }
 pulsar_scenedb_derive = { workspace = true }
 pulsar_world_registry = { workspace = true }
