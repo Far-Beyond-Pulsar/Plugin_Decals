@@ -244,10 +244,19 @@ async fn picture(
     preset: Preset,
     decals: bool,
 ) -> (Vec<u8>, Vec<&'static str>) {
+    let mut limits = required_wgpu_limits(adapter.limits());
+    // A device without texture handles binds one texture a table slot, and
+    // every real one binds few (GL and baseline WebGPU: 16). Left at this
+    // adapter's count, the table is hundreds of bindings, which DirectX takes
+    // most of an hour to compile and then loses the device over.
+    if !features.contains(BINDLESS_MATERIAL_FEATURES) {
+        limits.max_sampled_textures_per_shader_stage =
+            limits.max_sampled_textures_per_shader_stage.min(48);
+    }
     let (device, queue) = adapter
         .request_device(&wgpu::DeviceDescriptor {
             required_features: features,
-            required_limits: required_wgpu_limits(adapter.limits()),
+            required_limits: limits,
             experimental_features: helio::required_experimental_features(features),
             ..Default::default()
         })
