@@ -328,6 +328,12 @@ async fn picture(
     if let Some(error) = errors.pop().await {
         panic!("{preset:?}: {error}");
     }
+    if let helio::PipelineStatus::Invalid {
+        reason, details, ..
+    } = renderer.pipeline_status()
+    {
+        panic!("{preset:?}: {reason}: {}", details.join("\n"));
+    }
 
     let row = width * 4;
     let stride = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
