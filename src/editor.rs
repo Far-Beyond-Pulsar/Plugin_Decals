@@ -115,7 +115,11 @@ fn place(event: &ToolPointerEvent, ctx: &mut ToolModeContext, view: &View) -> bo
     };
     let component = selected(ctx.state).map_or_else(
         || {
-            let mut component = DecalComponent::default();
+            // It lies along the surface, so what stands steeply to it is another.
+            let mut component = DecalComponent {
+                max_angle: 80.0,
+                ..Default::default()
+            };
             decals_component::seed_new(&mut component);
             component
         },

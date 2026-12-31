@@ -8,6 +8,9 @@
 //! The box ends in a hard cut. `depth_fade` lets the decal fade out toward its
 //! two end faces instead, for boxes that end on or near what is seen.
 //!
+//! A surface that stands steeply to the image shows it smeared, as a floor's
+//! stain down a wall inside the box. `max_angle` leaves such surfaces out.
+//!
 //! An authored decal is permanent: its row's fade time is zero, so it never
 //! disappears on its own. How it disappears is up to scripts, through its
 //! opacity: the `opacity` property (`DecalComponent::get_opacity` /
@@ -64,7 +67,7 @@ impl Default for DecalLayers {
     }
 }
 
-#[engine_class(category = "Rendering", clone, debug, serialize, deserialize)]
+#[engine_class(category = "Rendering", version = 2, clone, debug, serialize, deserialize)]
 #[category("Decal", category_color = "#C7853B")]
 #[serde(default)]
 pub struct DecalComponent {
@@ -85,6 +88,13 @@ pub struct DecalComponent {
     /// a hard line; 0.25: the outer quarter fades to nothing.
     #[property(min = 0.0, max = 1.0, step = 0.01, category = "Decal")]
     pub depth_fade: f32,
+    /// The angle between a surface and the image, in degrees, from which the
+    /// surface shows nothing of the decal. It fades over the 15 degrees before.
+    /// 80 keeps a floor's stain off the walls beside it; 90: every surface
+    /// shows it, smeared where it stands steeply.
+    #[property(min = 0.0, max = 90.0, step = 1.0, category = "Decal")]
+    #[added(in = 2)]
+    pub max_angle: f32,
     /// Which decal lies on top where decals overlap: the higher order. Equal
     /// orders keep the order they are drawn in. Held within -128 to 127.
     #[property(min = -128, max = 127, category = "Decal")]
@@ -172,6 +182,7 @@ impl Default for DecalComponent {
             color: [1.0, 1.0, 1.0],
             opacity: 1.0,
             depth_fade: 0.0,
+            max_angle: 90.0,
             sort_order: 0,
             fade_screen_size: 0.0,
             albedo_texture: Default::default(),
@@ -218,7 +229,7 @@ impl DecalComponent {
             fade_time: 0.0,
             fade_start_delay: 0.0,
             age: 0.0,
-            normal_adapt: 1,
+            facing: helio_pass_decal::facing(true, self.max_angle),
             depth_fade: self.depth_fade.clamp(0.0, 1.0),
             order_limit: helio_pass_decal::order_limit(self.sort_order, self.fade_screen_size),
         }
@@ -334,6 +345,12 @@ mod tests {
                 .depth_fade,
             0.0
         );
+        // Every surface by default, and the cosine of a limit.
+        assert_eq!(row.facing, 1);
+        decal.max_angle = 60.0;
+        let facing = decal.to_row(u32::MAX, u32::MAX).facing;
+        assert_eq!(facing & 1, 1);
+        assert!((facing >> 16).abs_diff(32768) <= 1, "half of 65535");
         decal.enabled = false;
         assert_eq!(decal.to_row(u32::MAX, u32::MAX).color[3], 0.0);
     }

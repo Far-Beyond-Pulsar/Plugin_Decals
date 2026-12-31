@@ -15,7 +15,7 @@ pub struct DecalRow {
     pub fade_time: f32,
     pub fade_start_delay: f32,
     pub age: f32,
-    pub normal_adapt: u32,
+    pub facing: u32,
     pub depth_fade: f32,
     pub order_limit: u32,
 }
