@@ -54,14 +54,14 @@ fn decal_dispatch(mirror: &GpuMirrorHandle, row: u32, data: *const (), is_new_in
     // SAFETY: SceneDB reaches this only through `DecalComponent`'s own
     // `ComponentId`, with a pointer to a live value.
     let decal = unsafe { &*(data as *const DecalComponent) };
-    let albedo_slot = helio_component::texture_assets::texture_slot(
+    let albedo_slot = helio_textures::texture_assets::texture_slot(
         &decal.albedo_image,
         &decal.albedo_texture,
         decal.texture_options(),
         mirror,
         "decal",
     );
-    let roughness_slot = helio_component::texture_assets::data_texture_slot(
+    let roughness_slot = helio_textures::texture_assets::data_texture_slot(
         &decal.roughness_image,
         &decal.roughness_texture,
         decal.texture_options(),
@@ -97,7 +97,7 @@ pulsar_scenedb::pulsar_reflection::inventory::submit! {
 /// Registers how a decal takes in a loaded image (its albedo or roughness).
 pub fn register_texture_binding() {
     pulsar_scenedb::register_binding::<DecalComponent>(
-        helio_component::texture_assets::TEXTURE_ASSET_KIND,
+        helio_textures::texture_assets::TEXTURE_ASSET_KIND,
         bind_decal_texture,
     );
 }
