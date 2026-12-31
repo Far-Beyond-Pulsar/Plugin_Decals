@@ -62,7 +62,7 @@ fn make_decal(
         fade_time: 0.0,
         fade_start_delay: 0.0,
         age: 0.0,
-        normal_adapt: if adapt { 1 } else { 0 },
+        facing: helio_pass_decal::facing(adapt, 90.0),
         depth_fade: 0.0,
         order_limit: 0,
     }

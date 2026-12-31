@@ -10,7 +10,9 @@ struct GpuDecal {
     roughness_texture_index: u32, roughness: f32,
     blend_mode: u32, decal_type: u32,
     fade_time: f32, fade_start_delay: f32, age: f32,
-    normal_adapt: u32, depth_fade: f32,
+    // Whether its normals follow the surface's (bit 0), and the cosine of the
+    // steepest surface that shows it (high 16 bits, unorm): `facing`.
+    facing: u32, depth_fade: f32,
     // Sort order (low 16 bits, signed) and screen size limit (high, unorm):
     // `order_limit` of `gpu_types.rs`.
     order_limit: u32,
@@ -88,6 +90,19 @@ fn fade_opacity(age: f32, delay: f32, time: f32) -> f32 {
 fn depth_opacity(z: f32, fade: f32) -> f32 {
     if fade <= 0.0 { return 1.0; }
     return clamp((1.0 - abs(z)) / fade, 0.0, 1.0);
+}
+
+/// What is left of a decal on a surface with this `normal`, by its `facing` word: all of it
+/// where the surface lies along the image, and nothing from the decal's steepest angle on,
+/// fading over the 15 degrees before. Past it the image is smeared along the surface: a
+/// floor's stain down the wall beside it. Either way round: a decal has no back.
+fn angle_opacity(m: mat4x4<f32>, normal: vec3<f32>, facing: u32) -> f32 {
+    let least = f32(facing >> 16u) * (1.0 / 65535.0);
+    if least <= 0.0 { return 1.0; }
+    let along = abs(dot(normalize(vec3<f32>(m[0][2], m[1][2], m[2][2])), normal));
+    // The cosine 15 degrees sooner.
+    let whole = min(least * 0.9659258 + sqrt(max(1.0 - least * least, 0.0)) * 0.2588190, 1.0);
+    return clamp((along - least) / max(whole - least, 1e-4), 0.0, 1.0);
 }
 
 fn blend_over(back: vec4<f32>, front: vec4<f32>) -> vec4<f32> {
@@ -393,7 +408,7 @@ fn cs_main(
             // The texture's alpha is the decal's shape mask, so it gates every
             // channel below (including emissive) rather than just albedo.
             let opa = tint.a * da * decal_albedo.a * depth_opacity(dl.z, d.depth_fade)
-                * screen_opacity(row, eye);
+                * angle_opacity(d.transform, content_normal, d.facing) * screen_opacity(row, eye);
             if opa <= 0.0 { continue; }
 
             let wn = content_normal;
@@ -406,12 +421,12 @@ fn cs_main(
             var fnrm = wn;
             if has_normal_map {
                 let tn = sample_decal_texture(d.normal_texture_index, duvc, duv_dx, duv_dy).xyz * 2.0 - 1.0;
-                // normal_adapt re-anchors the perturbation to the surface the decal
+                // `facing`'s first bit re-anchors the perturbation to the surface the decal
                 // landed on, rather than the decal's own projection frame.
                 fnrm = select(
                     decal_tangent_to_world(d.transform, tn),
                     blend_nrm(wn, decal_tangent_to_world(d.transform, tn), 0.5),
-                    d.normal_adapt == 1u,
+                    (d.facing & 1u) != 0u,
                 );
             }
 
