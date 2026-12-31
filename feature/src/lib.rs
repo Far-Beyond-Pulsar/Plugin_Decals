@@ -354,15 +354,16 @@ fn make_temp(
 }
 
 /// The sampled textures the collect pass reads besides the table: the frame's
-/// depth and the G-buffer's five targets (`decal_collect.wgsl`, group 0).
-const COLLECT_SAMPLED_INPUTS: usize = 6;
+/// depth, the G-buffer's four targets, its surface tags and its surface flags
+/// (`decal_collect.wgsl`, group 0).
+const COLLECT_SAMPLED_INPUTS: usize = 7;
 
 /// The collect pass's view of the scene's texture table. Where the table is one
 /// binding a texture (no binding arrays: GL, baseline WebGPU) its size is what
 /// Helio leaves a reader of five sampled inputs
-/// (`helio_core::TEXTURE_TABLE_RESERVE`); the collect pass reads six, so on a
+/// (`helio_core::TEXTURE_TABLE_RESERVE`); the collect pass reads seven, so on a
 /// device whose stage binds 16 sampled textures it takes the table's first
-/// `limit - 6` slots (the later ones read as the fallback) instead of failing to
+/// `limit - 7` slots (the later ones read as the fallback) instead of failing to
 /// make its pipeline layout.
 fn collect_table_binding(
     features: wgpu::Features,
@@ -740,9 +741,9 @@ mod tests {
     };
     use naga::back::glsl;
 
-    /// Where the table takes a binding a texture the collect pass fits its six
+    /// Where the table takes a binding a texture the collect pass fits its seven
     /// sampled inputs in the stage's limit (GL and baseline WebGPU bind 16: the
-    /// table is Helio's, five inputs reserved, and the collect pass reads six);
+    /// table is Helio's, five inputs reserved, and the collect pass reads seven);
     /// with binding arrays the table is one binding and keeps its size.
     #[test]
     fn the_collect_pass_leaves_room_for_its_sampled_inputs() {
