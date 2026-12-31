@@ -67,7 +67,14 @@ impl Default for DecalLayers {
     }
 }
 
-#[engine_class(category = "Rendering", version = 2, clone, debug, serialize, deserialize)]
+#[engine_class(
+    category = "Rendering",
+    version = 2,
+    clone,
+    debug,
+    serialize,
+    deserialize
+)]
 #[category("Decal", category_color = "#C7853B")]
 #[serde(default)]
 pub struct DecalComponent {
