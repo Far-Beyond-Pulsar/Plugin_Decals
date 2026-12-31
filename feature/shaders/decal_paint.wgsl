@@ -36,6 +36,19 @@ fn decal_depth_opacity(z: f32, fade: f32) -> f32 {
     return clamp((1.0 - abs(z)) / fade, 0.0, 1.0);
 }
 
+/// What is left of a decal on a surface with this `normal`, by its `facing` word: all of it
+/// where the surface lies along the image, and nothing from the decal's steepest angle on,
+/// fading over the 15 degrees before. Past it the image is smeared along the surface: a
+/// floor's stain down the wall beside it. Either way round: a decal has no back.
+fn decal_angle_opacity(m: mat4x4<f32>, normal: vec3<f32>, facing: u32) -> f32 {
+    let least = f32(facing >> 16u) * (1.0 / 65535.0);
+    if least <= 0.0 { return 1.0; }
+    let along = abs(dot(normalize(vec3<f32>(m[0][2], m[1][2], m[2][2])), normal));
+    // The cosine 15 degrees sooner.
+    let whole = min(least * 0.9659258 + sqrt(max(1.0 - least * least, 0.0)) * 0.2588190, 1.0);
+    return clamp((along - least) / max(whole - least, 1e-4), 0.0, 1.0);
+}
+
 fn decal_blend_over(back: vec4<f32>, front: vec4<f32>) -> vec4<f32> {
     let a = clamp(front.a, 0.0, 1.0);
     return vec4<f32>(mix(back.rgb, front.rgb, a), back.a);
@@ -119,7 +132,7 @@ fn decal_paint(paint: DecalPaint, row: u32, place: DecalPlace) -> DecalPaint {
     // The texture's alpha is the decal's shape mask, so it gates every
     // channel below (including emissive) rather than just albedo.
     let opa = tint.a * da * decal_albedo.a * decal_depth_opacity(dl.z, d.depth_fade)
-        * decal_screen_opacity(row, place.eye);
+        * decal_angle_opacity(d.transform, place.normal, d.facing) * decal_screen_opacity(row, place.eye);
     if opa <= 0.0 { return paint; }
 
     let wn = place.normal;
@@ -132,12 +145,12 @@ fn decal_paint(paint: DecalPaint, row: u32, place: DecalPlace) -> DecalPaint {
     var fnrm = wn;
     if has_normal_map {
         let tn = sample_decal_texture(d.normal_texture_index, duvc, duv_dx, duv_dy).xyz * 2.0 - 1.0;
-        // normal_adapt re-anchors the perturbation to the surface the decal
+        // `facing`'s first bit re-anchors the perturbation to the surface the decal
         // landed on, rather than the decal's own projection frame.
         fnrm = select(
             decal_tangent_to_world(d.transform, tn),
             decal_blend_normal(wn, decal_tangent_to_world(d.transform, tn), 0.5),
-            d.normal_adapt == 1u,
+            (d.facing & 1u) != 0u,
         );
     }
 

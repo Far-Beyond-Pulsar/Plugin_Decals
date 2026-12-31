@@ -8,7 +8,9 @@ struct GpuDecal {
     roughness_texture_index: u32, roughness: f32,
     blend_mode: u32, decal_type: u32,
     fade_time: f32, fade_start_delay: f32, age: f32,
-    normal_adapt: u32, depth_fade: f32,
+    // Whether its normals follow the surface's (bit 0), and the cosine of the
+    // steepest surface that shows it (high 16 bits, unorm): `facing`.
+    facing: u32, depth_fade: f32,
     // Sort order (low 16 bits, signed) and screen size limit (high, unorm):
     // `order_limit` of `gpu_types.rs`.
     order_limit: u32,
