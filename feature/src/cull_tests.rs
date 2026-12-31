@@ -583,6 +583,49 @@ fn a_depth_fade_takes_a_decal_out_toward_its_end_faces() {
     }
 }
 
+/// A decal shows whole on a surface along its image, fades as the surface turns away and is gone
+/// from its steepest angle on, whichever way round it lies; without one it shows on any.
+#[test]
+fn a_surface_too_steep_for_a_decal_shows_nothing_of_it() {
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    let ease = |degrees: f32, steepest: f32| {
+        let cos = |angle: f32| angle.to_radians().cos();
+        let (at, none, whole) = (cos(degrees), cos(steepest), cos(steepest - 15.0));
+        ((at - none) / (whole - none)).clamp(0.0, 1.0)
+    };
+    for (degrees, steepest, left) in [
+        (0.0, 80.0, 1.0),
+        (180.0, 80.0, 1.0),
+        (60.0, 80.0, 1.0),
+        (72.0, 80.0, ease(72.0, 80.0)),
+        (108.0, 80.0, ease(72.0, 80.0)),
+        (81.0, 80.0, 0.0),
+        (90.0, 80.0, 0.0),
+        (40.0, 45.0, ease(40.0, 45.0)),
+        (89.0, 90.0, 1.0),
+    ] {
+        // Every surface of the test faces along z; the box is turned to it, and flat.
+        let turned = Quat::from_rotation_x(f32::to_radians(degrees));
+        let to_world = Mat4::from_scale_rotation_translation(
+            Vec3::new(8.0, 4.0, 3.0),
+            turned,
+            Vec3::new(0.0, 0.0, 0.5),
+        );
+        let mut row = decal(Vec3::ZERO, Vec3::ONE, 0.0, [1.0, 0.0, 0.0, 1.0]);
+        row.transform = to_world.inverse().to_cols_array();
+        row.facing = crate::facing(true, steepest);
+        let written = collect(&device, &queue, &[row])[(10 * WIDTH + 5) as usize];
+        let want = (BASE[0] + (1.0 - BASE[0]) * left) * 255.0;
+        assert!(
+            (f32::from(written[0]) - want).abs() <= 2.0,
+            "{degrees} of {steepest} degrees: wrote {written:?}, expected red {want}"
+        );
+    }
+}
+
 /// A decal paints the object that takes decals and leaves the one beside it, whose surface
 /// says it takes none, as it was; its reflectance changes nothing.
 #[test]

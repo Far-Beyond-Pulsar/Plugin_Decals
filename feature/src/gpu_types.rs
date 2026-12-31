@@ -40,7 +40,7 @@ pub enum DecalBlendMode {
 ///     fade_time:          f32,          // lifetime (0 = persistent)
 ///     fade_start_delay:   f32,          // seconds before fade begins
 ///     age:                f32,          // updated per frame on CPU or GPU
-///     normal_adapt:       u32,          // 1 = adapt normal to surface orientation
+///     facing:             u32,          // normals and steepest surface ([`facing`])
 ///     depth_fade:         f32,          // share of the half depth it fades over (0 = none)
 ///     order_limit:        u32,          // order and screen size limit ([`order_limit`])
 /// }
@@ -71,14 +71,26 @@ pub struct GpuDecal {
     pub fade_start_delay: f32,
     /// Age in seconds (updated per frame)
     pub age: f32,
-    /// 1 = adapt decal normal perturbation to match the underlying surface normal
-    pub normal_adapt: u32,
+    /// Whether its normals follow the surface's and the steepest surface it shows
+    /// on, packed by [`facing`] (0: its own normals, on any surface)
+    pub facing: u32,
     /// How much of the box's half depth the decal fades over toward its two end
     /// faces, 0 to 1 (0: opaque up to the faces)
     pub depth_fade: f32,
     /// Sort order and screen size limit, packed by [`order_limit`] (0: order 0,
     /// no limit)
     pub order_limit: u32,
+}
+
+/// [`GpuDecal::facing`]: `adapt` (its normal map's normals follow the surface it lies on) in
+/// the lowest bit, and in the high 16 the cosine of `steepest`, the angle in degrees between
+/// a surface and the image from which the surface shows nothing of it (fading over the 15
+/// degrees before; 90 and more: every surface does).
+pub fn facing(adapt: bool, steepest: f32) -> u32 {
+    let cosine = steepest.clamp(0.0, 90.0).to_radians().cos();
+    // 90 degrees is not quite 0 in 32 bits, and the limit is none.
+    let cosine = if steepest >= 90.0 { 0.0 } else { cosine };
+    u32::from(adapt) | ((cosine * f32::from(u16::MAX)).round() as u32) << 16
 }
 
 /// The orders a decal can have: further ones are held at the nearest.
