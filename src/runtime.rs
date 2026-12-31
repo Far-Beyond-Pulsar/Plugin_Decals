@@ -34,7 +34,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
 fn build_rendering(p: &mut pulsar_plugins::PluginBuilder) {
     use engine_backend::scene::helio_bridge::SceneRowsRegistration;
     use engine_backend::subsystems::render::RenderFeatureRegistration;
-    use helio_component::texture_assets::TextureBindingRegistration;
+    use helio_textures::texture_assets::TextureBindingRegistration;
 
     // The selected decals' boxes and projection arrows in an editor viewport.
     p.add(

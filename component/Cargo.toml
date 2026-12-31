@@ -21,6 +21,7 @@ gpu = [
     "dep:helio-pass-decal",
     "dep:helio",
     "helio_component/gpu",
+    "helio_textures/gpu",
     "pulsar_scenedb/gpu",
     "engine_backend/render",
 ]
@@ -33,6 +34,7 @@ pulsar_scenedb = { workspace = true }
 pulsar_scenedb_derive = { workspace = true }
 pulsar_world_registry = { workspace = true }
 helio_component = { workspace = true }
+helio_textures = { workspace = true }
 engine_state = { workspace = true }
 # The editor-line trait. The game's slim feature set (as pulsar_game): linking
 # the plugin must not pull the editor's features into a game build. A path
