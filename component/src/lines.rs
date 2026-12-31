@@ -25,7 +25,6 @@ impl EditorLines for DecalGuides {
     fn poll(&mut self, world: &World) -> Option<Vec<WorldVertex>> {
         let boxes: Vec<(DMat4, [f32; 3])> =
             attachments::enabled_components::<DecalComponent>(world)
-                .into_iter()
                 .filter(|(_, owner, _)| {
                     world.get::<Selected>(*owner).is_some() && shown::is_shown(world, *owner)
                 })

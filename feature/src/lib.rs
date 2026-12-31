@@ -199,7 +199,7 @@ impl DecalPass {
             immediate_size: 0,
         });
         let collect_pipeline = helio_core::shader::create_compute_pipeline(
-            &device,
+            device,
             wgpu::ComputePipelineDescriptor {
                 label: Some("Decal Collect"),
                 layout: Some(&collect_pl),
@@ -228,7 +228,7 @@ impl DecalPass {
         });
         let sort_pipelines = ["cs_sort_count", "cs_sort_scan", "cs_sort_place"].map(|entry| {
             helio_core::shader::create_compute_pipeline(
-                &device,
+                device,
                 wgpu::ComputePipelineDescriptor {
                     label: Some("Decal Sort"),
                     layout: Some(&sort_pl),
@@ -279,7 +279,7 @@ impl DecalPass {
             immediate_size: 0,
         });
         let apply_pipeline = helio_core::shader::create_compute_pipeline(
-            &device,
+            device,
             wgpu::ComputePipelineDescriptor {
                 label: Some("Decal Apply"),
                 layout: Some(&apply_pl),
