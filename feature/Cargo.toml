@@ -19,7 +19,6 @@ helio-core = { workspace = true }
 helio-mats = { workspace = true }
 wgpu = { workspace = true }
 bytemuck = { workspace = true, features = ["derive"] }
-log = { workspace = true }
 pulsar_scenedb = { workspace = true }
 
 [dev-dependencies]
@@ -28,7 +27,6 @@ helio-mesh-host = { workspace = true }
 # The decal drawer over Helio's default graph (tests/joins_with_content.rs).
 helio = { workspace = true }
 helio-presets = { workspace = true }
-helio-components = { workspace = true }
 helio-mesh-api = { workspace = true }
 pulsar_scenedb_derive = { workspace = true }
 pulsar_reflection = { workspace = true }
