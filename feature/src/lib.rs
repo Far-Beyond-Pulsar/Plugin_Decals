@@ -1,11 +1,16 @@
+pub mod bin;
 pub mod feature;
+pub mod feedback;
 pub mod scene_rows;
+mod sort;
 
 pub use feature::DecalFeature;
 
 use helio_core::graph::ports::{Access, Buffer, Io, Opt, Port, PortDecl, Ports, Texture, Value};
 use helio_core::{PassContext, PortReads, PrepareContext, RenderPass, Result as HelioResult};
 use helio_frame_api::{gbuffer, lighting};
+
+use sort::RowSort;
 
 pub mod components;
 pub mod gpu_types;
@@ -31,8 +36,8 @@ struct DecalGlobals {
     decal_count: u32,
     /// Whose turn it is to note the textures it reads (`texture_demand_take_turn`).
     frame: u32,
-    _pad0: u32,
-    _pad1: u32,
+    width: u32,
+    height: u32,
 }
 
 /// What the pass reads and draws into.
@@ -79,22 +84,15 @@ impl Ports for DecalPorts {
 pub struct DecalPass {
     decls: Vec<PortDecl>,
     io: DecalPorts,
-    material_binding: helio_mats::MaterialBindingConfig,
     collect_pipeline: wgpu::ComputePipeline,
-    /// The kernels that sort the rows into blend order, in the order they run.
-    sort_pipelines: [wgpu::ComputePipeline; 3],
-    bgl_sort: wgpu::BindGroupLayout,
-    bg_sort: helio_core::CachedBindGroup,
-    /// The sort's counters ([`sort_bins`]).
-    sort_bins: wgpu::Buffer,
+    sort: RowSort,
     apply_pipeline: wgpu::ComputePipeline,
     bgl_collect: wgpu::BindGroupLayout,
     bgl_apply: wgpu::BindGroupLayout,
-    bgl_textures: wgpu::BindGroupLayout,
+    /// The scene's texture table, group 1.
+    textures: TextureGroup,
     bg_collect: helio_core::CachedBindGroup,
     bg_apply: helio_core::CachedBindGroup,
-    bg_textures: Option<wgpu::BindGroup>,
-    bg_textures_version: Option<u64>,
     globals_buf: wgpu::Buffer,
     temp_albedo: Option<(wgpu::Texture, wgpu::TextureView)>,
     temp_normal: Option<(wgpu::Texture, wgpu::TextureView)>,
@@ -124,8 +122,8 @@ impl DecalPass {
         _w: u32,
         _h: u32,
     ) -> Self {
-        let material_binding = collect_table_binding(device.features(), device.limits());
-        let collect_src = decal_collect_source(material_binding);
+        let textures = TextureGroup::new(device);
+        let collect_src = decal_collect_source(textures.binding);
         let collect_mod = helio_core::shader::module_with(
             device,
             "Decal Collect",
@@ -137,16 +135,8 @@ impl DecalPass {
             "Decal Apply",
             helio_core::include_wgsl!("../shaders/decal_apply.wgsl"),
         );
-        let globals_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("DecalGlobals"),
-            size: 16,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let globals_buf = globals_buffer(device);
 
-        // BGL collect: camera(0) + globals(1) + decals(2) + depth(3) + gbuf(4-7) + temp_out(8-11)
-        // + the G-buffer's surface tags (12) + the frame's remaps (13: a
-        // remapped pixel's content world) + the surface's flags (14) + the reached tiles (15)
         let bgl_collect = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Decal Collect BGL"),
             entries: &[
@@ -192,10 +182,9 @@ impl DecalPass {
             usage: wgpu::BufferUsages::UNIFORM,
             mapped_at_creation: false,
         });
-        let bgl_textures = create_decal_texture_bgl(device, material_binding);
         let collect_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Decal Collect PL"),
-            bind_group_layouts: &[Some(&bgl_collect), Some(&bgl_textures)],
+            bind_group_layouts: &[Some(&bgl_collect), Some(&textures.layout)],
             immediate_size: 0,
         });
         let collect_pipeline = helio_core::shader::create_compute_pipeline(
@@ -212,37 +201,8 @@ impl DecalPass {
 
         // BGL sort: globals(1) + decals(2) + the sorted rows, after the reached
         // tiles (15) + the counters (16)
-        let bgl_sort = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Decal Sort BGL"),
-            entries: &[
-                bgl_entry_buf(1, wgpu::BufferBindingType::Uniform),
-                bgl_entry_buf(2, wgpu::BufferBindingType::Storage { read_only: true }),
-                bgl_entry_buf(15, wgpu::BufferBindingType::Storage { read_only: false }),
-                bgl_entry_buf(16, wgpu::BufferBindingType::Storage { read_only: false }),
-            ],
-        });
-        let sort_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Decal Sort PL"),
-            bind_group_layouts: &[Some(&bgl_sort)],
-            immediate_size: 0,
-        });
-        let sort_pipelines = ["cs_sort_count", "cs_sort_scan", "cs_sort_place"].map(|entry| {
-            helio_core::shader::create_compute_pipeline(
-                &device,
-                wgpu::ComputePipelineDescriptor {
-                    label: Some("Decal Sort"),
-                    layout: Some(&sort_pl),
-                    module: &collect_mod,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    cache: None,
-                },
-            )
-        });
-        // Created zeroed; every sort leaves it so.
-        let sort_bins = sort_bins(device);
+        let sort = RowSort::new(device, &collect_mod);
 
-        // BGL apply: reached tiles(0) + temp_in(3-6) + gbuf_out(7-10 storage)
         let bgl_apply = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Decal Apply BGL"),
             entries: &[
@@ -294,20 +254,14 @@ impl DecalPass {
         Self {
             decls,
             io,
-            material_binding,
             collect_pipeline,
-            sort_pipelines,
-            bgl_sort,
-            bg_sort: Default::default(),
-            sort_bins,
+            sort,
             apply_pipeline,
             bgl_collect,
             bgl_apply,
-            bgl_textures,
+            textures,
             bg_collect: Default::default(),
             bg_apply: Default::default(),
-            bg_textures: None,
-            bg_textures_version: None,
             globals_buf,
             temp_albedo: None,
             temp_normal: None,
@@ -363,48 +317,19 @@ impl DecalPass {
             mapped_at_creation: false,
         }));
         self.bg_collect.clear();
-        self.bg_sort.clear();
+        self.sort.group.clear();
         self.bg_apply.clear();
-    }
-
-    /// Sorts the first `count` rows into blend order, before the tiles are
-    /// filled from it.
-    fn sort_rows(
-        &self,
-        compute: &mut helio_core::ComputeCmds<'_>,
-        bind_group: &wgpu::BindGroup,
-        count: u32,
-    ) {
-        let blocks = count.div_ceil(SORT_BLOCK);
-        compute.set_bind_group(0, bind_group, &[]);
-        for (pipeline, groups) in self.sort_pipelines.iter().zip([blocks, 1, blocks]) {
-            compute.set_pipeline(pipeline);
-            compute.dispatch_workgroups(groups, 1, 1);
-        }
     }
 }
 
 /// The side of a tile, in pixels: both kernels' workgroup.
 const TILE: u32 = 16;
 
-/// The rows a block of the sort holds (`decal_collect.wgsl`).
-const SORT_BLOCK: u32 = 256;
-
 /// The tile buffer of a `width` x `height` target: a word a tile, then the
 /// sorted rows.
 fn tiles_bytes(width: u32, height: u32) -> u64 {
     let tiles = u64::from(width.div_ceil(TILE)) * u64::from(height.div_ceil(TILE));
     (tiles + u64::from(MAX_DECAL_LIMIT)) * 4
-}
-
-/// A counter for each of the sort's 256 keys in each block.
-fn sort_bins(device: &wgpu::Device) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("Decal Sort Bins"),
-        size: u64::from(MAX_DECAL_LIMIT.div_ceil(SORT_BLOCK)) * 256 * 4,
-        usage: wgpu::BufferUsages::STORAGE,
-        mapped_at_creation: false,
-    })
 }
 
 fn make_temp(
@@ -456,8 +381,80 @@ fn collect_table_binding(
 
 /// The shared text `decal_collect.wgsl` names (`//!use`) beside the prelude and the texture
 /// table: the surface's flags.
-const COLLECT_SNIPPETS: &[helio_core::shader::ShaderSnippet] =
-    &[helio_frame_api::gbuffer::SURFACE_SNIPPET];
+const COLLECT_SNIPPETS: &[helio_core::shader::ShaderSnippet] = &[
+    helio_frame_api::gbuffer::SURFACE_SNIPPET,
+    ROWS_SNIPPET,
+    PAINT_SNIPPET,
+    SORT_SNIPPET,
+];
+
+/// `//!use decal_rows`: a decal's row in WGSL.
+pub(crate) const ROWS_SNIPPET: helio_core::shader::ShaderSnippet =
+    helio_core::wgsl_snippet!("//!use decal_rows", "../shaders/decal_rows.wgsl");
+/// `//!use decal_paint`: what a decal does to the surface under it.
+pub(crate) const PAINT_SNIPPET: helio_core::shader::ShaderSnippet =
+    helio_core::wgsl_snippet!("//!use decal_paint", "../shaders/decal_paint.wgsl");
+/// `//!use decal_sort`: the kernels of [`RowSort`].
+const SORT_SNIPPET: helio_core::shader::ShaderSnippet =
+    helio_core::wgsl_snippet!("//!use decal_sort", "../shaders/decal_sort.wgsl");
+
+/// The rows of `decals` a pass reads.
+fn row_count(decals: Option<helio_core::BufferHandle>) -> u32 {
+    decals.map_or(0, |decals| {
+        let rows = decals.buffer.size() / std::mem::size_of::<GpuDecal>() as u64;
+        rows.min(u64::from(MAX_DECAL_LIMIT)) as u32
+    })
+}
+
+/// A buffer for a pass's [`DecalGlobals`], or as many words of its own.
+fn globals_buffer(device: &wgpu::Device) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("DecalGlobals"),
+        size: std::mem::size_of::<DecalGlobals>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+/// The scene's texture table as a pass binds it, with the buffer its reads are
+/// noted in.
+struct TextureGroup {
+    binding: helio_mats::MaterialBindingConfig,
+    layout: wgpu::BindGroupLayout,
+    /// The table's version and its group.
+    bound: Option<(u64, wgpu::BindGroup)>,
+}
+
+impl TextureGroup {
+    fn new(device: &wgpu::Device) -> Self {
+        let binding = collect_table_binding(device.features(), device.limits());
+        Self {
+            binding,
+            layout: create_decal_texture_bgl(device, binding),
+            bound: None,
+        }
+    }
+
+    /// `text` with the table and the notes it declares.
+    fn program(&self, text: &str) -> String {
+        self.binding
+            .lower_scene_texture_table(&helio_mats::inline_texture_demand(text))
+    }
+
+    fn bind(&mut self, device: &wgpu::Device, table: &helio_mats::MaterialTable) {
+        let views = table.view_refs();
+        let textures = table.bindings(&views);
+        let version = textures.version;
+        if self.bound.as_ref().is_none_or(|(last, _)| *last != version) {
+            let group = build_texture_bind_group(device, &self.layout, &textures, self.binding);
+            self.bound = Some((version, group));
+        }
+    }
+
+    fn group(&self) -> &wgpu::BindGroup {
+        &self.bound.as_ref().expect("bound").1
+    }
+}
 
 /// Decal collect shader source, resized to this platform's bindless table.
 ///
@@ -552,7 +549,7 @@ impl RenderPass for DecalPass {
         // The full-resolution temporaries come back with the next decal. The
         // bind groups hold them too.
         self.bg_collect.clear();
-        self.bg_sort.clear();
+        self.sort.group.clear();
         self.bg_apply.clear();
         self.temp_albedo = None;
         self.temp_normal = None;
@@ -567,18 +564,15 @@ impl RenderPass for DecalPass {
         // packed rows, as many as the project's limit; 0 when no `DecalRow`
         // has ever been inserted. The graph runs the pass only while some row
         // is live (`is_member`).
-        self.decal_count = ctx.rows(self.io.decals).map_or(0, |decals| {
-            let rows = decals.buffer.size() / std::mem::size_of::<GpuDecal>() as u64;
-            rows.min(u64::from(MAX_DECAL_LIMIT)) as u32
-        });
+        self.decal_count = row_count(ctx.rows(self.io.decals));
         ctx.write_buffer(
             &self.globals_buf,
             0,
             bytemuck::bytes_of(&DecalGlobals {
                 decal_count: self.decal_count,
                 frame: ctx.frame_num as u32,
-                _pad0: 0,
-                _pad1: 0,
+                width: ctx.width,
+                height: ctx.height,
             }),
         );
         Ok(())
@@ -589,8 +583,6 @@ impl RenderPass for DecalPass {
             return Ok(());
         }
         let table = ctx.value(self.io.materials);
-        let table_views = table.view_refs();
-        let material_textures = table.bindings(&table_views);
         let depth = ctx.view(self.io.depth);
         let gb = [
             ctx.view(self.io.albedo),
@@ -637,31 +629,10 @@ impl RenderPass for DecalPass {
             },
         );
 
-        self.bg_sort.get_or_create(
-            ctx.device,
-            &wgpu::BindGroupDescriptor {
-                label: Some("Decal Sort BG"),
-                layout: &self.bgl_sort,
-                entries: &[
-                    bind_buf(1, &self.globals_buf),
-                    bind_buf(2, &decals_buf),
-                    bind_buf(15, tiles),
-                    bind_buf(16, &self.sort_bins),
-                ],
-            },
-        );
+        self.sort
+            .bind(ctx.device, [&self.globals_buf, &decals_buf, tiles]);
 
-        // Rebuild the texture table only when the scene's texture set changes.
-        let tex_version = material_textures.version;
-        if self.bg_textures_version != Some(tex_version) || self.bg_textures.is_none() {
-            self.bg_textures = Some(build_texture_bind_group(
-                ctx.device,
-                &self.bgl_textures,
-                &material_textures,
-                self.material_binding,
-            ));
-            self.bg_textures_version = Some(tex_version);
-        }
+        self.textures.bind(ctx.device, &table);
 
         {
             let mut cmds = ctx.graphics_cmds();
@@ -669,10 +640,10 @@ impl RenderPass for DecalPass {
                 label: Some("DecalCollect"),
                 timestamp_writes: None,
             });
-            self.sort_rows(&mut cp, self.bg_sort.get().unwrap(), self.decal_count);
+            self.sort.run(&mut cp, self.decal_count);
             cp.set_pipeline(&self.collect_pipeline);
             cp.set_bind_group(0, self.bg_collect.get().unwrap(), &[]);
-            cp.set_bind_group(1, self.bg_textures.as_ref().unwrap(), &[]);
+            cp.set_bind_group(1, self.textures.group(), &[]);
             cp.dispatch_workgroups(ctx.width.div_ceil(TILE), ctx.height.div_ceil(TILE), 1);
         }
 

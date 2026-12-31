@@ -30,6 +30,9 @@ helio = { workspace = true }
 helio-presets = { workspace = true }
 helio-components = { workspace = true }
 helio-mesh-api = { workspace = true }
+# The light of the pictures `tests/like_deferred_gpu.rs` compares.
+helio-light-api = { workspace = true }
+helio-light-host = { workspace = true }
 pulsar_scenedb_derive = { workspace = true }
 pulsar_reflection = { workspace = true }
 glam = { workspace = true }

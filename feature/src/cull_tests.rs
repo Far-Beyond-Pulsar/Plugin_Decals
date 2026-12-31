@@ -175,15 +175,15 @@ fn run(
     }
     queue.write_buffer(&camera, 0, bytemuck::bytes_of(&view));
 
-    let pass = DecalPass::new(device, queue, &camera, WIDTH, HEIGHT);
+    let mut pass = DecalPass::new(device, queue, &camera, WIDTH, HEIGHT);
     queue.write_buffer(
         &pass.globals_buf,
         0,
         bytemuck::bytes_of(&DecalGlobals {
             decal_count: decals.len() as u32,
             frame: 0,
-            _pad0: 0,
-            _pad1: 0,
+            width: WIDTH,
+            height: HEIGHT,
         }),
     );
     let rows = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -301,16 +301,7 @@ fn run(
             bind_buf(15, &tiles),
         ],
     });
-    let sort = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: None,
-        layout: &pass.bgl_sort,
-        entries: &[
-            bind_buf(1, &pass.globals_buf),
-            bind_buf(2, &rows),
-            bind_buf(15, &tiles),
-            bind_buf(16, &pass.sort_bins),
-        ],
-    });
+    pass.sort.bind(device, [&pass.globals_buf, &rows, &tiles]);
     let apply = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: &pass.bgl_apply,
@@ -350,14 +341,14 @@ fn run(
         )
         .create_view(&Default::default());
     let sampler = device.create_sampler(&Default::default());
-    let demand = helio_mats::create_demand_buffer(device, pass.material_binding.max_textures);
+    let demand = helio_mats::create_demand_buffer(device, pass.textures.binding.max_textures);
     let feedback = helio_mats::create_feedback_buffer(device);
-    let table = vec![&image; pass.material_binding.max_textures];
-    let identity = helio_mats::create_identity_entries(device, pass.material_binding.max_textures);
+    let table = vec![&image; pass.textures.binding.max_textures];
+    let identity = helio_mats::create_identity_entries(device, pass.textures.binding.max_textures);
     let graph_textures = helio_mats::create_empty_graph_textures(device);
     let textures = build_texture_bind_group(
         device,
-        &pass.bgl_textures,
+        &pass.textures.layout,
         &helio_mats::MaterialTextureBindings {
             material_textures: &rows,
             texture_views: &table,
@@ -369,7 +360,7 @@ fn run(
             feedback_origin: [0, 0],
             version: 0,
         },
-        pass.material_binding,
+        pass.textures.binding,
     );
 
     let stride = (WIDTH * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
@@ -385,7 +376,7 @@ fn run(
             helio_core::ComputeCmds::from_wgpu(encoder.begin_compute_pass(&Default::default()));
         // Twice, as frame after frame: a sort leaves its counters ready for the next.
         for _ in 0..2 {
-            pass.sort_rows(&mut compute, &sort, decals.len() as u32);
+            pass.sort.run(&mut compute, decals.len() as u32);
         }
         compute.set_pipeline(&pass.collect_pipeline);
         compute.set_bind_group(0, &bind_group, &[]);
@@ -709,7 +700,7 @@ fn the_pass_reads_this_frames_depth() {
 /// most rows the pass accepts: no decal is cut.
 #[test]
 fn the_tile_mask_holds_every_decal_the_pass_accepts() {
-    let source = include_str!("../shaders/decal_collect.wgsl");
+    let source = include_str!("../shaders/decal_sort.wgsl");
     assert!(source.contains(&format!(
         "const DECAL_MASK_WORDS: u32 = {}u;",
         MAX_DECAL_LIMIT / 32
@@ -717,7 +708,12 @@ fn the_tile_mask_holds_every_decal_the_pass_accepts() {
     assert!(source.contains("const MAX_ROWS: u32 = DECAL_MASK_WORDS * 32u;"));
     assert!(source.contains("min(globals.decal_count, MAX_ROWS)"));
     // The sort's blocks and bins are the shader's.
-    assert!(source.contains(&format!("const SORT_BLOCK: u32 = {}u;", super::SORT_BLOCK)));
+    let block = crate::sort::SORT_BLOCK;
+    assert!(source.contains(&format!("const SORT_BLOCK: u32 = {block}u;")));
+    let tiles = include_str!("../shaders/decal_tiles.wgsl");
+    assert!(tiles.contains(&format!(
+        "const DECAL_ORDER_WORDS: u32 = {MAX_DECAL_LIMIT}u;"
+    )));
 }
 
 /// A decal writes roughness only as its kind says: its own value, scaled by the
