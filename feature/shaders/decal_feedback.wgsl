@@ -38,7 +38,9 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
     let at = vec2<f32>(pixel) + 0.5;
     let ndc = vec2<f32>(at.x / f32(size.x) * 2.0 - 1.0, 1.0 - at.y / f32(size.y) * 2.0);
     let world = cameras[0].view_proj_inv * vec4<f32>(ndc, depth, 1.0);
-    let bare = DecalPaint(vec4<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec4<f32>(0.0), vec4<f32>(0.0), false, false);
+    // `var`: with a constant here naga folds `bare.normal` away when it sets the
+    // pipeline's constants, and the emit that ended with it is no longer valid.
+    var bare = DecalPaint(vec4<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec4<f32>(0.0), vec4<f32>(0.0), false, false);
     let place = decal_place(world.xyz / world.w, bare.normal);
     _ = decal_paint_tile(bare, place, at);
 }
