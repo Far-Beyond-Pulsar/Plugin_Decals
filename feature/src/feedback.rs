@@ -105,6 +105,16 @@ impl DecalFeedbackPass {
     }
 }
 
+/// `DecalFeedback` (`decal_feedback.wgsl`).
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct DecalFeedback {
+    frame: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
+}
+
 impl RenderPass for DecalFeedbackPass {
     fn name(&self) -> &'static str {
         "DecalFeedback"
@@ -123,7 +133,12 @@ impl RenderPass for DecalFeedbackPass {
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
-        let frame = [ctx.frame_num as u32, 0, 0, 0];
+        let frame = DecalFeedback {
+            frame: ctx.frame_num as u32,
+            _pad0: 0,
+            _pad1: 0,
+            _pad2: 0,
+        };
         ctx.write_buffer(&self.globals, 0, bytemuck::bytes_of(&frame));
         Ok(())
     }
