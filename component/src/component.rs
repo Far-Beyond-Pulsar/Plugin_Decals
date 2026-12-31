@@ -116,7 +116,7 @@ pub struct DecalComponent {
     #[property(category = "Decal")]
     pub albedo_texture: helio_component::asset_paths::TexturePath,
     /// Hold the image compressed in video memory (see
-    /// `helio_component::texture_options`).
+    /// `helio_textures::texture_options`).
     #[property(category = "Decal")]
     pub texture_compressed: bool,
     /// The largest side, in texels, the GPU holds the image at; 0 for no
@@ -136,12 +136,12 @@ pub struct DecalComponent {
     #[property(category = "Decal")]
     pub layers: DecalLayers,
     /// The image `albedo_texture` names, as the world loaded it (a texture
-    /// asset, `helio_component::texture_assets`). Never authored.
+    /// asset, `helio_textures::texture_assets`). Never authored.
     #[serde(skip)]
-    pub albedo_image: helio_component::texture_assets::BoundTexture,
+    pub albedo_image: helio_textures::texture_assets::BoundTexture,
     /// The image `roughness_texture` names, as loaded. Never authored.
     #[serde(skip)]
-    pub roughness_image: helio_component::texture_assets::BoundTexture,
+    pub roughness_image: helio_textures::texture_assets::BoundTexture,
 }
 
 /// The project settings new components of this kind take their texture
@@ -150,7 +150,7 @@ pub const TEXTURE_SETTINGS_OWNER: &str = "decal_textures";
 
 /// Registers [`TEXTURE_SETTINGS_OWNER`] (the plugin root submits it).
 pub fn register_texture_settings(cfg: &'static engine_state::settings::ConfigManager) {
-    helio_component::texture_options::register_settings(
+    helio_textures::texture_options::register_settings(
         cfg,
         TEXTURE_SETTINGS_OWNER,
         "Decal Textures",
@@ -163,7 +163,7 @@ pub fn register_texture_settings(cfg: &'static engine_state::settings::ConfigMan
 pub fn seed_new(value: &mut dyn std::any::Any) {
     if let Some(component) = value.downcast_mut::<DecalComponent>() {
         let options =
-            helio_component::texture_options::TextureOptions::from_project(TEXTURE_SETTINGS_OWNER);
+            helio_textures::texture_options::TextureOptions::from_project(TEXTURE_SETTINGS_OWNER);
         component.texture_compressed = options.compressed;
         component.texture_max_size = options.max_size as i32;
     }
@@ -171,8 +171,8 @@ pub fn seed_new(value: &mut dyn std::any::Any) {
 
 impl DecalComponent {
     /// How this component wants its images held.
-    pub fn texture_options(&self) -> helio_component::texture_options::TextureOptions {
-        helio_component::texture_options::TextureOptions::new(
+    pub fn texture_options(&self) -> helio_textures::texture_options::TextureOptions {
+        helio_textures::texture_options::TextureOptions::new(
             self.texture_compressed,
             self.texture_max_size,
         )
@@ -260,8 +260,8 @@ fn collect_decal_handles(value: *const (), out: &mut Vec<pulsar_scenedb::handle_
     // SAFETY: SceneDB reaches this only through `DecalComponent`'s own
     // `ComponentId`, with a pointer to a live value.
     let decal = unsafe { &*(value as *const DecalComponent) };
-    helio_component::texture_assets::collect_texture(&decal.albedo_texture, out);
-    helio_component::texture_assets::collect_data_texture(&decal.roughness_texture, out);
+    helio_textures::texture_assets::collect_texture(&decal.albedo_texture, out);
+    helio_textures::texture_assets::collect_data_texture(&decal.roughness_texture, out);
 }
 
 pulsar_scenedb::pulsar_reflection::inventory::submit! {
@@ -274,13 +274,13 @@ pulsar_scenedb::pulsar_reflection::inventory::submit! {
 /// How a decal takes in a loaded (or failed) image: its albedo's or its
 /// roughness's.
 pub fn bind_decal_texture(decal: &mut DecalComponent, view: &pulsar_scenedb::AssetView) {
-    helio_component::texture_assets::bind_texture(
+    helio_textures::texture_assets::bind_texture(
         &mut decal.albedo_image,
         &decal.albedo_texture,
         view,
         "decal",
     );
-    helio_component::texture_assets::bind_texture(
+    helio_textures::texture_assets::bind_texture(
         &mut decal.roughness_image,
         &decal.roughness_texture,
         view,

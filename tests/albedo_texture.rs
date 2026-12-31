@@ -9,7 +9,7 @@ use decals_plugin as _;
 use std::time::Duration;
 
 use decals_component::DecalComponent;
-use helio_component::texture_assets::texture_asset_id_of;
+use helio_textures::texture_assets::texture_asset_id_of;
 use pulsar_scenedb::World;
 
 fn write_png(path: &Path, rgba: [u8; 4]) {
@@ -45,7 +45,7 @@ fn a_decal_decoded_from_a_level_binds_its_albedo_image() {
     let bound = world.get::<DecalComponent>(decal).unwrap();
     let texel = bound.albedo_image.image_for(white).and_then(|image| {
         let cooked = image
-            .cooked(helio_component::cooked_texture::CookFormat::Rgba8)
+            .cooked(helio_textures::cooked_texture::CookFormat::Rgba8)
             .ok()?;
         cooked.mip(0).get(..4).map(|t| [t[0], t[1], t[2], t[3]])
     });

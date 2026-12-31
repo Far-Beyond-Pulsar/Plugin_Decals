@@ -52,6 +52,7 @@ wgpu = { workspace = true, optional = true }
 # The engine seams the plugin registers into.
 engine_backend = { path = "../../../crates/core/engine_backend", default-features = false }
 helio_component = { workspace = true }
+helio_textures = { workspace = true }
 pulsar_settings = { workspace = true }
 pulsar_world_registry = { workspace = true }
 
