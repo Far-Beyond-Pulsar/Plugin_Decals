@@ -28,9 +28,10 @@ use serde::{Deserialize, Serialize};
 pub const DECAL_CLASS_NAME: &str = "DecalComponent";
 
 /// How a decal combines with the surface under it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflectable)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflectable, Default)]
 pub enum DecalBlend {
     /// Over the surface, by its opacity.
+    #[default]
     AlphaBlend,
     /// Added to the surface.
     Additive,
@@ -38,16 +39,11 @@ pub enum DecalBlend {
     Multiply,
 }
 
-impl Default for DecalBlend {
-    fn default() -> Self {
-        Self::AlphaBlend
-    }
-}
-
 /// What a decal changes on the surface under it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflectable)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflectable, Default)]
 pub enum DecalLayers {
     /// The surface colour (and normal, from a normal map).
+    #[default]
     Albedo,
     /// Emitted light only: the decal glows in its tint.
     Emissive,
@@ -56,12 +52,6 @@ pub enum DecalLayers {
     /// Colour (and normal, from a normal map) and roughness: the decal gives
     /// the surface its own `roughness`, as wet stains and leaks do.
     ColorRoughness,
-}
-
-impl Default for DecalLayers {
-    fn default() -> Self {
-        Self::Albedo
-    }
 }
 
 #[engine_class(category = "Rendering", clone, debug, serialize, deserialize)]
