@@ -65,7 +65,7 @@ pulsar_scenedb = { workspace = true }
 bytemuck = { workspace = true }
 glam = { workspace = true }
 image = { workspace = true }
-pollster = "=0.4.0"
+pollster = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
 

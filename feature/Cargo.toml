@@ -33,5 +33,8 @@ helio-mesh-api = { workspace = true }
 pulsar_scenedb_derive = { workspace = true }
 pulsar_reflection = { workspace = true }
 glam = { workspace = true }
-naga = { version = "31", features = ["wgsl-in", "glsl-out"] }
-pollster = "0.4"
+naga = { workspace = true, features = ["wgsl-in", "glsl-out"] }
+pollster = { workspace = true }
+
+[lints]
+workspace = true
