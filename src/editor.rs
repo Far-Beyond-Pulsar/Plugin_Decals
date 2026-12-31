@@ -1,20 +1,18 @@
-//! What the decals plugin adds to the level editor: the Decals tool mode. A
-//! click on a surface puts a decal there, projecting into it; the selected
-//! decal has a handle on each face of its box, dragged to size it.
+//! What the decals plugin adds to the level editor: Decal in the Add menu,
+//! and in Level Edit a handle on each face of the selected decal's box,
+//! dragged to size it.
 
 use engine_backend::scene::hierarchy_transform::world_transform_of;
-use engine_backend::scene::pick::Surfaces;
 use engine_backend::scene::{SceneWorldExt, attachments};
-use engine_backend::subsystems::render::helio_renderer::SceneInteraction;
 use glam::{DQuat, DVec3, EulerRot};
 use gpui::MouseButton;
 use pulsar_scenedb::{Entity, World};
-use ui_level_editor::commands::{SceneCommand, TypedComponent, execute_command};
-use ui_level_editor::extend::ToolModeRegistration;
+use ui_level_editor::commands::{CommandResult, TypedComponent};
 use ui_level_editor::extend::handles::{
     self, AxisDrag, BoxShape, Face, HandleTarget, HandleValue, PropertyDrag, View,
 };
-use ui_level_editor::scene_edit::{ObjectType, SceneObjectData, Transform};
+use ui_level_editor::extend::{CreateEntry, ToolModeRegistration, add_object};
+use ui_level_editor::scene_edit::{ObjectType, Transform};
 use ui_level_editor::tool_modes::EditorCommand;
 use ui_level_editor::{
     LevelEditorState, PointerKind, StatusReadout, ToolMode, ToolModeContext, ToolModeId,
@@ -30,6 +28,16 @@ const LEAST_SIZE: f32 = 0.01;
 
 /// Everything the plugin registers for the editor.
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
+    p.add(CreateEntry {
+        origin: p.origin(),
+        id: "decal",
+        menu_label: Some(|| rust_i18n::t!("Decals.Menu.Decal").to_string()),
+        environment_label: None,
+        quick_add: None,
+        offered: None,
+        order: 460,
+        create: create_decal,
+    });
     p.add(ToolModeRegistration {
         origin: p.origin(),
         id: "decals.place",
@@ -101,63 +109,26 @@ fn selected(state: &LevelEditorState) -> Option<Picked> {
     })
 }
 
-/// Puts a decal on the surface under the pointer, as one undo step, with the
-/// settings of the selected decal if one is selected.
-fn place(event: &ToolPointerEvent, ctx: &mut ToolModeContext, view: &View) -> bool {
-    let (origin, direction) = view.ray(event.norm_x, event.norm_y);
-    let hit = {
-        let world = ctx.state.scene.world();
-        let surfaces = Surfaces::collect(&world, &|entity| decal_of(&world, entity).is_some());
-        surfaces.cast_with_normal(&world, origin, direction)
+/// Adds a decal projecting down, as one undoable command: the Add menu's
+/// Decal. The gizmo puts it where it belongs.
+fn create_decal(state: &mut LevelEditorState) -> CommandResult {
+    // It lies along the surface, so what stands steeply to it is another.
+    let mut component = DecalComponent {
+        max_angle: 80.0,
+        ..Default::default()
     };
-    let Some((distance, normal)) = hit else {
-        return false;
-    };
-    let component = selected(ctx.state).map_or_else(
-        || {
-            // It lies along the surface, so what stands steeply to it is another.
-            let mut component = DecalComponent {
-                max_angle: 80.0,
-                ..Default::default()
-            };
-            decals_component::seed_new(&mut component);
-            component
+    decals_component::seed_new(&mut component);
+    add_object(
+        state,
+        "Decal",
+        ObjectType::Empty,
+        Transform {
+            position: [0.0; 3],
+            rotation: surface_rotation([0.0, 1.0, 0.0].into()),
+            scale: [1.0; 3],
         },
-        |picked| picked.component,
-    );
-    let result = execute_command(
-        ctx.state,
-        SceneCommand::AddObjectWithComponents {
-            data: SceneObjectData {
-                id: String::new(),
-                name: "Decal".into(),
-                object_type: ObjectType::Empty,
-                transform: Transform {
-                    position: (origin + direction * distance).to_array(),
-                    rotation: surface_rotation(normal),
-                    scale: [1.0; 3],
-                },
-                visible: true,
-                locked: false,
-                parent: None,
-                children: vec![],
-                scene_path: String::new(),
-                props: Default::default(),
-                component_instances: None,
-            },
-            parent_id: None,
-            components: vec![TypedComponent::new(component)],
-        },
-    );
-    if let Some(id) = result.affected_ids.first() {
-        execute_command(
-            ctx.state,
-            SceneCommand::SelectObject {
-                id: Some(id.clone()),
-            },
-        );
-    }
-    true
+        vec![TypedComponent::new(component)],
+    )
 }
 
 fn finish(state: &mut LevelEditorState) -> bool {
@@ -209,11 +180,7 @@ fn press(event: &ToolPointerEvent, ctx: &mut ToolModeContext) -> ToolPointerResu
             return ToolPointerResult::Consumed;
         }
     }
-    // The gizmo's handles stay the gizmo's.
-    if SceneInteraction::handle_under_pointer() || !place(event, ctx, &view) {
-        return ToolPointerResult::PassThrough;
-    }
-    ToolPointerResult::Consumed
+    ToolPointerResult::PassThrough
 }
 
 /// The box stays centred: a face pulled out moves the opposite one out too.
@@ -253,6 +220,15 @@ impl ToolMode for DecalMode {
         DECAL_MODE
     }
 
+    // Not in the picker: it works on the selection in Level Edit.
+    fn listed(&self) -> bool {
+        false
+    }
+
+    fn applies_to_selection(&self, state: &LevelEditorState) -> bool {
+        selected(state).is_some()
+    }
+
     fn label(&self) -> String {
         rust_i18n::t!("Decals.Mode.Name").to_string()
     }
@@ -279,7 +255,7 @@ impl ToolMode for DecalMode {
     }
 
     // The box and arrow are drawn for any selected decal (`decals_component`'s
-    // editor lines); the mode adds the handles.
+    // editor lines); this adds the handles.
     fn overlay(&self, state: &LevelEditorState) -> ToolOverlay {
         let mut overlay = ToolOverlay::default();
         if let Some(picked) = selected(state) {
