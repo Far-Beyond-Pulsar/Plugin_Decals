@@ -5,6 +5,7 @@
 
 # The Decals tool mode
 Decals.Mode.Name: "Calcomanías"
-Decals.Mode.Description: "Colocar calcomanías en superficies y cambiar su tamaño"
-Decals.Mode.Hint: "Haz clic en una superficie para colocar una calcomanía; arrastra un tirador de su caja para cambiar el tamaño. Con Ctrl o Mayús se selecciona como siempre."
+Decals.Mode.Description: "Ajustar el tamaño de la calcomanía seleccionada"
+Decals.Mode.Hint: "Arrastra un tirador de la caja para cambiar el tamaño de la calcomanía."
 Decals.Mode.Resize: "Cambiar tamaño de calcomanía"
+Decals.Menu.Decal: "Calcomanía"
