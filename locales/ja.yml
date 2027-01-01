@@ -5,6 +5,7 @@
 
 # The Decals tool mode
 Decals.Mode.Name: "デカール"
-Decals.Mode.Description: "表面にデカールを配置して大きさを変える"
-Decals.Mode.Hint: "表面をクリックするとデカールを配置します。ボックスのハンドルをドラッグして大きさを変えます。Ctrl または Shift クリックは通常どおり選択します。"
+Decals.Mode.Description: "選択したデカールのサイズを変更する"
+Decals.Mode.Hint: "ボックスのハンドルをドラッグしてデカールのサイズを変更します。"
 Decals.Mode.Resize: "デカールの大きさを変更"
+Decals.Menu.Decal: "デカール"

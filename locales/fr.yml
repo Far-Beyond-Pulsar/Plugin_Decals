@@ -5,6 +5,7 @@
 
 # The Decals tool mode
 Decals.Mode.Name: "Décalques"
-Decals.Mode.Description: "Placer des décalques sur les surfaces et les redimensionner"
-Decals.Mode.Hint: "Cliquez sur une surface pour poser un décalque ; faites glisser une poignée de sa boîte pour le redimensionner. Ctrl ou Maj + clic sélectionne comme d’habitude."
+Decals.Mode.Description: "Redimensionner la décalcomanie sélectionnée"
+Decals.Mode.Hint: "Faites glisser une poignée de la boîte pour redimensionner la décalcomanie."
 Decals.Mode.Resize: "Redimensionner le décalque"
+Decals.Menu.Decal: "Décalcomanie"

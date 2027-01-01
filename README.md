@@ -34,7 +34,7 @@ integration tests (`tests/`) link the root, as a game does.
 
 - **Runtime module** (what a game built for a project links): `decals_plugin`.
 - **Editor module** (what the editor links in addition): `decals_plugin` with its
-  `editor` feature (the Decals tool mode).
+  `editor` feature (the Add menu's Decal and the handles of a selected decal).
 - **Requires**: nothing. A project enables or disables the plugin in its
   `Pulsar.toml` (`[plugins]`); disabled, the kind is absent and the frame
   draws without it.
@@ -44,9 +44,9 @@ integration tests (`tests/`) link the root, as a game does.
 
 ## Placing and sizing
 
-The **Decals** tool mode puts a decal where you click, on the surface under the pointer, projecting into it, with the
-settings of the selected decal if there is one. The handles on the faces of the selected decal's box size it about its
-middle. A selected decal shows its box and an arrow along the way it projects, in any mode.
+**Decal** in the Add menu adds a decal that projects downward. In Level Edit, the handles on the faces of the selected
+decal's box size it about its middle. A selected decal shows its box and an arrow along the way it projects, in any
+mode.
 
 In scripts, `spawn_at` puts a copy of a decal on a raycast's hit, optionally with a lifetime after which it fades out
 and is removed, and `remove_after` does the same to a decal that is already there.
