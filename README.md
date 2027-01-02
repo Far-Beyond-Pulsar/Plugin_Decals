@@ -17,7 +17,7 @@ Pulsar. The plugin comes with the engine and is on by default, so there is nothi
 
 ## Placing and sizing
 
-**Decal** in the Add menu adds a decal that projects downward. In Level Edit, the handles on the faces of the selected
+**Decal** in the Create menu adds a decal that projects downward. In Level Edit, the handles on the faces of the selected
 decal's box size it about its middle. A selected decal shows its box and an arrow along the way it projects, in any
 mode.
 
