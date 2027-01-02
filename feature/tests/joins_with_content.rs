@@ -38,7 +38,7 @@ const _: () = assert!(
 fn scene_db(device: &Arc<wgpu::Device>, queue: &Arc<wgpu::Queue>) -> pulsar_scenedb::SceneDb {
     let mut scene_db = pulsar_scenedb::SceneDb::new();
     let ctx = pulsar_scenedb::gpu::EngineGpuContext::new(device.clone(), queue.clone());
-    let mut store = pulsar_scenedb::gpu::SceneGpuStore::new(
+    let store = pulsar_scenedb::gpu::SceneGpuStore::new(
         &ctx,
         pulsar_scenedb::gpu::SceneGpuConfig {
             classes: Vec::new(),
@@ -46,12 +46,12 @@ fn scene_db(device: &Arc<wgpu::Device>, queue: &Arc<wgpu::Queue>) -> pulsar_scen
             max_cells_metadata: 0,
         },
     );
-    MeshComponent::register_gpu_columns_growable(&mut store, 64, device);
-    MaterialComponent::register_gpu_columns_growable(&mut store, 64, device);
-    StaticObjectComponent::register_gpu_columns_growable(&mut store, 64, device);
+    MeshComponent::register_gpu_columns_growable(&store, 64, device);
+    MaterialComponent::register_gpu_columns_growable(&store, 64, device);
+    StaticObjectComponent::register_gpu_columns_growable(&store, 64, device);
     // Registered before any decal exists: the column alone must not wake
     // the decal pass.
-    DecalRowComponent::register_gpu_columns_growable(&mut store, 64, device);
+    DecalRowComponent::register_gpu_columns_growable(&store, 64, device);
     scene_db
         .world
         .attach_gpu_mirror(pulsar_scenedb::gpu::GpuMirrorHandle::new(

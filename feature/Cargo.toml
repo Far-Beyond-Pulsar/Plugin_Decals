@@ -5,6 +5,10 @@ edition = "2021"
 description = "Helio render pass: decal projection (bullet holes, cracks, stickers)"
 license = "MPL-2.0"
 
+[package.metadata.cargo-shear]
+# Named only by what the macros expand to.
+ignored = ["pulsar_reflection"]
+
 [features]
 default = ["gpu"]
 gpu = []
