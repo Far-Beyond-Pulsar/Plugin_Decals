@@ -2,6 +2,8 @@
 //! decoded from a level names it, the world loads it and binds it into the
 //! decal, and saving writes the path, never the image. No GPU.
 
+#![expect(clippy::disallowed_methods)]
+
 use std::path::Path;
 
 // The plugin as a game links it: its root, with every registration.
